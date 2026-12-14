@@ -118,7 +118,7 @@ def _prune_old_generations(
         if os.path.isdir(os.path.join(generations_root, entry))
     ]
     entries.sort(
-        key=lambda name: os.path.getmtime(os.path.join(generations_root, name)),
+        key=lambda name: (os.path.getmtime(os.path.join(generations_root, name)), name),
         reverse=True,
     )
     keep.update(entries[: max(1, retain)])
@@ -337,7 +337,6 @@ def _ensure_mirrors_synced(existing_manifest, output_dir):
         _verify_convenience_mirrors(existing_manifest, output_dir)
     except (ValueError, OSError) as exc:
         print(f"Repairing flat convenience mirrors ({exc}).")
-        _, paths = manifest_mod.load_published_generation(output_dir=output_dir)
         artifacts = (existing_manifest or {}).get("artifacts") or {}
         top_src = os.path.join(output_dir, artifacts["top_csv"]["path"])
         chart_src = os.path.join(output_dir, artifacts["chart_png"]["path"])
@@ -505,9 +504,13 @@ def rebuild(
                 shutil.rmtree(generation_dir, ignore_errors=True)
 
         # Publish convenience mirrors and cached segment after the atomic pointer switch.
+        # Remove any stale segment metadata before replacing segment_csv so an
+        # interruption between the two copies cannot pair new rows with an old snapshot date.
         _mirror_convenience_artifacts(
             pipeline_result["top_path"], generation_chart_path, output_dir
         )
+        if os.path.exists(segment_meta_path):
+            os.unlink(segment_meta_path)
         with manifest_mod.atomic_output_path(segment_csv) as tmp_seg:
             shutil.copyfile(run_segment_csv, tmp_seg)
         with manifest_mod.atomic_output_path(segment_meta_path) as tmp_meta:
