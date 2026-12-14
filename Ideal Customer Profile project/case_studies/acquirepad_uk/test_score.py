@@ -53,7 +53,8 @@ def test_a_score_above_zero_without_a_url_is_rejected():
     "https://.", "https://example..com", "https://-example.com", "https://example.123",
     "https://localhost", "https://example.com:/path",
     "https://example.com/bad%zz", "https://example.com/bad%3", "https://example.com/<>",
-    "https://example.com/bad\x00path", "https://example.com/?bad=%ZZ",
+    "\x00https://example.com/path", "https://example.com/bad\x00path",
+    "https://example.com/?bad=%ZZ",
     'https://example.com/?bad="quote"', "https://example.com/#bad%2",
     "https://example.com/#bad{fragment}", "https://example.com/#extra#delimiter",
 ])
