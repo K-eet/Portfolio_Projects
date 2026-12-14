@@ -200,7 +200,6 @@ def _publish_standalone_generation(
     scoring_counts,
     segment_csv,
     output_dir,
-    top_n,
     meta_path,
     manifest_path,
 ):
@@ -215,11 +214,11 @@ def _publish_standalone_generation(
                 "source provenance before standalone scoring."
             )
         full_path = os.path.join(output_dir, config.SCORED_OUTPUT_FILENAME)
-        top_path = os.path.join(output_dir, f"top_{top_n}.csv")
+        top_path = os.path.join(output_dir, f"top_{config.TOP_N}.csv")
         with atomic_output_path(full_path) as tmp_full:
             accounts.to_csv(tmp_full, index=False, compression="gzip")
         with atomic_output_path(top_path) as tmp_top:
-            accounts.head(top_n).to_csv(tmp_top, index=False)
+            accounts.head(config.TOP_N).to_csv(tmp_top, index=False)
         return full_path, top_path
 
     source_snapshot = segment_meta.get("snapshot_date") or reference_date.isoformat()
@@ -236,12 +235,12 @@ def _publish_standalone_generation(
     committed = False
     try:
         full_path = os.path.join(generation_dir, config.SCORED_OUTPUT_FILENAME)
-        top_path = os.path.join(generation_dir, f"top_{top_n}.csv")
+        top_path = os.path.join(generation_dir, f"top_{config.TOP_N}.csv")
         chart_path = os.path.join(generation_dir, os.path.basename(config.CHART_PNG))
         with atomic_output_path(full_path) as tmp_full:
             accounts.to_csv(tmp_full, index=False, compression="gzip")
         with atomic_output_path(top_path) as tmp_top:
-            accounts.head(top_n).to_csv(tmp_top, index=False)
+            accounts.head(config.TOP_N).to_csv(tmp_top, index=False)
         chart.build(accounts, chart_path, snapshot_date=source_snapshot)
 
         artifacts = {
@@ -282,7 +281,6 @@ def run(
     segment_csv=None,
     output_dir=None,
     as_of=None,
-    top_n=None,
     meta_path=None,
     manifest_path=None,
     publish_manifest=True,
@@ -290,7 +288,6 @@ def run(
     """Score `segment_csv`, collapse corporate groups, and atomically publish outputs."""
     segment_csv = str(segment_csv if segment_csv is not None else config.SEGMENT_CSV)
     output_dir = str(output_dir if output_dir is not None else config.OUTPUT_DIR)
-    top_n = config.TOP_N if top_n is None else top_n
     meta_path = str(meta_path if meta_path is not None else config.SEGMENT_META_PATH)
     manifest_path = str(
         manifest_path
@@ -310,11 +307,9 @@ def run(
         )
     print(f"Loaded {len(segment):,} rows in segment")
 
-    # Non-default top_n runs are preview-only: they write scored_segment.csv.gz and
-    # top_<N>.csv without switching outputs/manifest.json or touching the published
-    # flat compatibility mirrors (outputs/top_25.csv, outputs/segment_age.png).
-    should_publish = bool(publish_manifest and top_n == config.TOP_N)
-    if should_publish and load_manifest(meta_path) is None and load_manifest(manifest_path) is not None:
+    # Scored as at the snapshot date, not today. Ages and overdue flags must
+    # not drift every time the script is re-run against a fixed CSV.
+    if publish_manifest and load_manifest(meta_path) is None and load_manifest(manifest_path) is not None:
         raise ValueError(
             f"Segment metadata {meta_path} is missing while {manifest_path} exists — "
             "run `python rebuild.py --latest` or `python get_data.py` to establish "
@@ -340,27 +335,26 @@ def run(
         "accounts_ranked": len(accounts),
         "distinct_scores": int(accounts["Score"].nunique()) if not accounts.empty else 0,
     }
-    if should_publish:
+    if publish_manifest:
         full_path, top_path = _publish_standalone_generation(
             accounts=accounts,
             reference_date=reference_date,
             scoring_counts=scoring_counts,
             segment_csv=segment_csv,
             output_dir=output_dir,
-            top_n=top_n,
             meta_path=meta_path,
             manifest_path=manifest_path,
         )
     else:
         full_path = os.path.join(output_dir, config.SCORED_OUTPUT_FILENAME)
-        top_path = os.path.join(output_dir, f"top_{top_n}.csv")
+        top_path = os.path.join(output_dir, f"top_{config.TOP_N}.csv")
         with atomic_output_path(full_path) as tmp_full:
             accounts.to_csv(tmp_full, index=False, compression="gzip")
         with atomic_output_path(top_path) as tmp_top:
-            accounts.head(top_n).to_csv(tmp_top, index=False)
+            accounts.head(config.TOP_N).to_csv(tmp_top, index=False)
 
     print(f"Ranked accounts -> {full_path}")
-    print(f"Top {top_n} -> {top_path}")
+    print(f"Top {config.TOP_N} -> {top_path}")
     return {
         "accounts": accounts,
         "as_of": reference_date.isoformat(),

@@ -832,34 +832,29 @@ def test_rebuild_accounts_for_nonzero_exact_duplicates_dropped(tmp_path):
         rebuild.validate_generation(bad, output_dir=str(out_dir))
 
 
-def test_standalone_pipeline_custom_top_n_is_preview_only(tmp_path):
-    """Non-default top_n runs write local preview files without touching the live pointer or flat mirrors."""
-    session = _FakeSession(_build_multi_account_zip_bytes(3), etag='"etag-top1"')
+def test_pipeline_run_does_not_accept_custom_top_n(tmp_path):
+    """pipeline.run() always publishes config.TOP_N and rejects custom top_n without writing files."""
+    session = _FakeSession(_build_multi_account_zip_bytes(3), etag='"etag-topn"')
     kwargs = _rebuild_kwargs(tmp_path, session)
     rebuild.rebuild(snapshot_date="2026-12-13", **kwargs)
 
     before_manifest = manifest.load_manifest(kwargs["manifest_path"])
-    flat_top_25 = os.path.join(kwargs["output_dir"], "top_25.csv")
-    flat_chart = os.path.join(kwargs["output_dir"], "segment_age.png")
-    before_top_25_sha = get_data.sha256_file(flat_top_25)
-    before_chart_sha = get_data.sha256_file(flat_chart)
+    flat_scored = os.path.join(kwargs["output_dir"], "scored_segment.csv.gz")
+    assert not os.path.exists(flat_scored)
 
-    result = pipeline.run(
-        segment_csv=kwargs["segment_csv"],
-        output_dir=kwargs["output_dir"],
-        top_n=1,
-        meta_path=kwargs["segment_meta_path"],
-        manifest_path=kwargs["manifest_path"],
-        publish_manifest=True,
-    )
-    assert result["top_path"] == os.path.join(kwargs["output_dir"], "top_1.csv")
-    assert len(pd.read_csv(result["top_path"])) == 1
-    # Published pointer and flat compatibility mirrors stay intact on the prior generation.
-    after_manifest = manifest.load_manifest(kwargs["manifest_path"])
-    assert after_manifest == before_manifest
-    assert get_data.sha256_file(flat_top_25) == before_top_25_sha
-    assert get_data.sha256_file(flat_chart) == before_chart_sha
-    rebuild.validate_generation(after_manifest, output_dir=kwargs["output_dir"], check_mirrors=True)
+    with pytest.raises(TypeError, match="top_n"):
+        pipeline.run(
+            segment_csv=kwargs["segment_csv"],
+            output_dir=kwargs["output_dir"],
+            top_n=1,
+            meta_path=kwargs["segment_meta_path"],
+            manifest_path=kwargs["manifest_path"],
+        )
+
+    assert not os.path.exists(flat_scored)
+    assert not os.path.exists(os.path.join(kwargs["output_dir"], "top_1.csv"))
+    assert manifest.load_manifest(kwargs["manifest_path"]) == before_manifest
+    rebuild.validate_generation(before_manifest, output_dir=kwargs["output_dir"], check_mirrors=True)
 
 
 def test_validate_generation_rejects_member_id_repeated_across_groups(tmp_path):
