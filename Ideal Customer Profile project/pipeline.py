@@ -261,7 +261,7 @@ def _publish_standalone_generation(
             generation=generation_id,
             artifacts=artifacts,
         )
-        publish.validate_generation(updated, output_dir=output_dir, top_n=top_n)
+        publish.validate_generation(updated, output_dir=output_dir)
         save_manifest(updated, os.path.join(generation_dir, os.path.basename(manifest_path)))
         save_manifest(updated, manifest_path)
         committed = True
@@ -269,7 +269,7 @@ def _publish_standalone_generation(
         if not committed:
             shutil.rmtree(generation_dir, ignore_errors=True)
 
-    publish.mirror_convenience_artifacts(top_path, chart_path, output_dir, top_n=top_n)
+    publish.mirror_convenience_artifacts(top_path, chart_path, output_dir)
     publish.prune_old_generations(
         output_dir,
         active_generation=generation_id,
@@ -310,9 +310,11 @@ def run(
         )
     print(f"Loaded {len(segment):,} rows in segment")
 
-    # Scored as at the snapshot date, not today. Ages and overdue flags must
-    # not drift every time the script is re-run against a fixed CSV.
-    if publish_manifest and load_manifest(meta_path) is None and load_manifest(manifest_path) is not None:
+    # Non-default top_n runs are preview-only: they write scored_segment.csv.gz and
+    # top_<N>.csv without switching outputs/manifest.json or touching the published
+    # flat compatibility mirrors (outputs/top_25.csv, outputs/segment_age.png).
+    should_publish = bool(publish_manifest and top_n == config.TOP_N)
+    if should_publish and load_manifest(meta_path) is None and load_manifest(manifest_path) is not None:
         raise ValueError(
             f"Segment metadata {meta_path} is missing while {manifest_path} exists — "
             "run `python rebuild.py --latest` or `python get_data.py` to establish "
@@ -338,7 +340,7 @@ def run(
         "accounts_ranked": len(accounts),
         "distinct_scores": int(accounts["Score"].nunique()) if not accounts.empty else 0,
     }
-    if publish_manifest:
+    if should_publish:
         full_path, top_path = _publish_standalone_generation(
             accounts=accounts,
             reference_date=reference_date,

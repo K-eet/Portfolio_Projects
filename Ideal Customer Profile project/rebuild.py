@@ -29,18 +29,6 @@ import manifest as manifest_mod
 import pipeline
 import publish
 
-GENERATIONS_DIRNAME = publish.GENERATIONS_DIRNAME
-RETAINED_GENERATIONS = publish.RETAINED_GENERATIONS
-MAX_VOLUME_DROP_FRACTION = publish.MAX_VOLUME_DROP_FRACTION
-MAX_VOLUME_JUMP_FRACTION = publish.MAX_VOLUME_JUMP_FRACTION
-REQUIRED_RANKED_COLUMNS = publish.REQUIRED_RANKED_COLUMNS
-
-_artifact_record = publish.artifact_record
-_allocate_generation_dir = publish.allocate_generation_dir
-_prune_old_generations = publish.prune_old_generations
-_convenience_mirror_pairs = publish.convenience_mirror_pairs
-_verify_convenience_mirrors = publish.verify_convenience_mirrors
-_mirror_convenience_artifacts = publish.mirror_convenience_artifacts
 validate_generation = publish.validate_generation
 
 
@@ -86,14 +74,14 @@ def _published_generation_is_valid(existing_manifest, output_dir):
 def _ensure_mirrors_synced(existing_manifest, output_dir):
     """Repair missing or stale flat convenience mirrors from the active generation."""
     try:
-        _verify_convenience_mirrors(existing_manifest, output_dir)
+        publish.verify_convenience_mirrors(existing_manifest, output_dir)
     except (ValueError, OSError) as exc:
         print(f"Repairing flat convenience mirrors ({exc}).")
         artifacts = (existing_manifest or {}).get("artifacts") or {}
         top_src = os.path.join(output_dir, artifacts["top_csv"]["path"])
         chart_src = os.path.join(output_dir, artifacts["chart_png"]["path"])
-        _mirror_convenience_artifacts(top_src, chart_src, output_dir)
-        _verify_convenience_mirrors(existing_manifest, output_dir)
+        publish.mirror_convenience_artifacts(top_src, chart_src, output_dir)
+        publish.verify_convenience_mirrors(existing_manifest, output_dir)
 
 
 def rebuild(
@@ -186,7 +174,7 @@ def rebuild(
             )
             return {"skipped": True, "manifest": existing}
 
-        generation_id, generation_dir = _allocate_generation_dir(
+        generation_id, generation_dir = publish.allocate_generation_dir(
             output_dir, snapshot.snapshot_date, download_info.sha256
         )
         committed = False
@@ -240,9 +228,9 @@ def rebuild(
                 "distinct_scores": pipeline_result["distinct_scores"],
             }
             artifacts = {
-                "scored_csv": _artifact_record(pipeline_result["scored_path"], output_dir),
-                "top_csv": _artifact_record(pipeline_result["top_path"], output_dir),
-                "chart_png": _artifact_record(generation_chart_path, output_dir),
+                "scored_csv": publish.artifact_record(pipeline_result["scored_path"], output_dir),
+                "top_csv": publish.artifact_record(pipeline_result["top_path"], output_dir),
+                "chart_png": publish.artifact_record(generation_chart_path, output_dir),
             }
             published = manifest_mod.build_manifest(
                 snapshot_date=snapshot.snapshot_date,
@@ -278,7 +266,7 @@ def rebuild(
         # Publish convenience mirrors and shared caches after the atomic pointer switch.
         # Remove any stale segment metadata before replacing segment_csv so an
         # interruption between the two copies cannot pair new rows with an old snapshot date.
-        _mirror_convenience_artifacts(
+        publish.mirror_convenience_artifacts(
             pipeline_result["top_path"], generation_chart_path, output_dir
         )
         if not download_info.cached:
@@ -291,7 +279,7 @@ def rebuild(
         with manifest_mod.atomic_output_path(segment_meta_path) as tmp_meta:
             shutil.copyfile(run_segment_meta, tmp_meta)
 
-    _prune_old_generations(output_dir, generation_id, manifest_path=manifest_path)
+    publish.prune_old_generations(output_dir, generation_id, manifest_path=manifest_path)
     print(f"Published generation {generation_id} via {manifest_path} (snapshot {snapshot.snapshot_date})")
     return {"skipped": False, "manifest": published}
 

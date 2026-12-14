@@ -18,6 +18,7 @@ import pytest
 import get_data
 import manifest
 import pipeline
+import publish
 import rebuild
 
 
@@ -388,7 +389,7 @@ def test_prune_old_generations_preserves_newer_live_manifest(tmp_path):
         str(manifest_path),
     )
 
-    rebuild._prune_old_generations(
+    publish.prune_old_generations(
         str(out_dir),
         "2026-12-13-bbbb2222",
         manifest_path=str(manifest_path),
@@ -456,12 +457,12 @@ def test_skip_if_unchanged_repairs_stale_flat_mirrors_after_interrupted_copy(tmp
         _make_row("MANCHESTER LTD", "90000003", postcode="M1 4BT"),
     ])
     session.etag = '"etag-v2"'
-    real_mirror = rebuild._mirror_convenience_artifacts
+    real_mirror = publish.mirror_convenience_artifacts
 
     def _fail_mirror(*args, **kwargs):
         raise OSError("simulated crash during flat mirror copy")
 
-    monkeypatch.setattr(rebuild, "_mirror_convenience_artifacts", _fail_mirror)
+    monkeypatch.setattr(publish, "mirror_convenience_artifacts", _fail_mirror)
     with pytest.raises(OSError, match="simulated crash during flat mirror copy"):
         rebuild.rebuild(snapshot_date="2026-12-13", **kwargs)
 
@@ -471,7 +472,7 @@ def test_skip_if_unchanged_repairs_stale_flat_mirrors_after_interrupted_copy(tmp
         rebuild.validate_generation(v2_manifest, output_dir=str(out_dir), check_mirrors=True)
 
     # Next --skip-if-unchanged run repairs the stale flat mirrors before returning.
-    monkeypatch.setattr(rebuild, "_mirror_convenience_artifacts", real_mirror)
+    monkeypatch.setattr(publish, "mirror_convenience_artifacts", real_mirror)
     res = rebuild.rebuild(snapshot_date="2026-12-13", skip_if_unchanged=True, **kwargs)
     assert res["skipped"] is True
     assert "UPDATED DEV LTD" in (out_dir / "top_25.csv").read_text(encoding="utf-8")
@@ -551,7 +552,7 @@ def test_validate_generation_rejects_wrong_top_rows_and_mismatched_distinct_scor
     top_df.to_csv(top_path, index=False)
     tampered = dict(pub)
     tampered["artifacts"] = dict(pub["artifacts"])
-    tampered["artifacts"]["top_csv"] = rebuild._artifact_record(str(top_path), str(out_dir))
+    tampered["artifacts"]["top_csv"] = publish.artifact_record(str(top_path), str(out_dir))
 
     with pytest.raises(ValueError, match="Top-N CSV rows do not match"):
         rebuild.validate_generation(tampered, output_dir=str(out_dir))
@@ -625,7 +626,7 @@ def test_standalone_pipeline_publishes_validated_generation_and_rejects_missing_
     assert set((pub.get("artifacts") or {}).keys()) == {"scored_csv", "top_csv", "chart_png"}
     rebuild.validate_generation(pub, output_dir=kwargs["output_dir"], check_mirrors=True)
     gen_dirs = os.listdir(os.path.join(kwargs["output_dir"], "generations"))
-    assert len(gen_dirs) == rebuild.RETAINED_GENERATIONS
+    assert len(gen_dirs) == publish.RETAINED_GENERATIONS
 
     # Standalone scoring with a date before incorporation produces 0 accounts and
     # must fail validation BEFORE switching the live pointer or leaving staged dirs.
@@ -701,8 +702,8 @@ def _rehash_tampered_csvs(pub, out_dir, scored_path, top_path):
     tampered = dict(pub)
     tampered["artifacts"] = {
         **pub["artifacts"],
-        "scored_csv": rebuild._artifact_record(str(scored_path), str(out_dir)),
-        "top_csv": rebuild._artifact_record(str(top_path), str(out_dir)),
+        "scored_csv": publish.artifact_record(str(scored_path), str(out_dir)),
+        "top_csv": publish.artifact_record(str(top_path), str(out_dir)),
     }
     return tampered
 
@@ -831,12 +832,19 @@ def test_rebuild_accounts_for_nonzero_exact_duplicates_dropped(tmp_path):
         rebuild.validate_generation(bad, output_dir=str(out_dir))
 
 
-def test_standalone_pipeline_respects_custom_top_n(tmp_path):
+def test_standalone_pipeline_custom_top_n_is_preview_only(tmp_path):
+    """Non-default top_n runs write local preview files without touching the live pointer or flat mirrors."""
     session = _FakeSession(_build_multi_account_zip_bytes(3), etag='"etag-top1"')
     kwargs = _rebuild_kwargs(tmp_path, session)
     rebuild.rebuild(snapshot_date="2026-12-13", **kwargs)
 
-    pipeline.run(
+    before_manifest = manifest.load_manifest(kwargs["manifest_path"])
+    flat_top_25 = os.path.join(kwargs["output_dir"], "top_25.csv")
+    flat_chart = os.path.join(kwargs["output_dir"], "segment_age.png")
+    before_top_25_sha = get_data.sha256_file(flat_top_25)
+    before_chart_sha = get_data.sha256_file(flat_chart)
+
+    result = pipeline.run(
         segment_csv=kwargs["segment_csv"],
         output_dir=kwargs["output_dir"],
         top_n=1,
@@ -844,12 +852,14 @@ def test_standalone_pipeline_respects_custom_top_n(tmp_path):
         manifest_path=kwargs["manifest_path"],
         publish_manifest=True,
     )
-    pub = manifest.load_manifest(kwargs["manifest_path"])
-    assert pub["artifacts"]["top_csv"]["path"].endswith("/top_1.csv")
-    flat_top = os.path.join(kwargs["output_dir"], "top_1.csv")
-    assert os.path.isfile(flat_top)
-    assert len(pd.read_csv(flat_top)) == 1
-    rebuild.validate_generation(pub, output_dir=kwargs["output_dir"], check_mirrors=True)
+    assert result["top_path"] == os.path.join(kwargs["output_dir"], "top_1.csv")
+    assert len(pd.read_csv(result["top_path"])) == 1
+    # Published pointer and flat compatibility mirrors stay intact on the prior generation.
+    after_manifest = manifest.load_manifest(kwargs["manifest_path"])
+    assert after_manifest == before_manifest
+    assert get_data.sha256_file(flat_top_25) == before_top_25_sha
+    assert get_data.sha256_file(flat_chart) == before_chart_sha
+    rebuild.validate_generation(after_manifest, output_dir=kwargs["output_dir"], check_mirrors=True)
 
 
 def test_validate_generation_rejects_member_id_repeated_across_groups(tmp_path):

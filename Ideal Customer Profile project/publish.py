@@ -8,7 +8,6 @@ weight-only rescoring) without any circular dependency between them.
 
 import json
 import os
-import re
 import shutil
 
 import pandas as pd
@@ -22,7 +21,6 @@ RETAINED_GENERATIONS = 3
 MAX_VOLUME_DROP_FRACTION = 0.25
 MAX_VOLUME_JUMP_FRACTION = 0.50
 REQUIRED_RANKED_COLUMNS = frozenset({"CompanyName", "CompanyNumber", "Score"})
-_TOP_FILENAME_RE = re.compile(r"^top_(\d+)\.csv$")
 
 
 def artifact_record(path, output_dir):
@@ -84,26 +82,15 @@ def prune_old_generations(
         shutil.rmtree(os.path.join(generations_root, entry), ignore_errors=True)
 
 
-def _infer_top_n(top_path, explicit_top_n=None):
-    """Return the effective top-N count matching the artifact filename or explicit override."""
-    if explicit_top_n is not None:
-        return int(explicit_top_n)
-    match = _TOP_FILENAME_RE.match(os.path.basename(top_path or ""))
-    if match:
-        return int(match.group(1))
-    return config.TOP_N
-
-
-def convenience_mirror_pairs(published_manifest, output_dir, top_n=None):
+def convenience_mirror_pairs(published_manifest, output_dir):
     """Return `(generation_src, flat_mirror_dst, expected_sha, key)` tuples for static mirrors."""
     artifacts = (published_manifest or {}).get("artifacts") or {}
     pairs = []
     top_record = artifacts.get("top_csv")
     if isinstance(top_record, dict) and top_record.get("path"):
-        effective_top_n = _infer_top_n(top_record["path"], explicit_top_n=top_n)
         pairs.append((
             os.path.join(output_dir, top_record["path"]),
-            os.path.join(output_dir, f"top_{effective_top_n}.csv"),
+            os.path.join(output_dir, f"top_{config.TOP_N}.csv"),
             top_record.get("sha256"),
             "top_csv",
         ))
@@ -118,11 +105,9 @@ def convenience_mirror_pairs(published_manifest, output_dir, top_n=None):
     return pairs
 
 
-def verify_convenience_mirrors(published_manifest, output_dir, top_n=None):
+def verify_convenience_mirrors(published_manifest, output_dir):
     """Verify flat convenience mirrors exist and match the active generation's SHA-256."""
-    for src, dst, expected_sha, key in convenience_mirror_pairs(
-        published_manifest, output_dir, top_n=top_n
-    ):
+    for src, dst, expected_sha, key in convenience_mirror_pairs(published_manifest, output_dir):
         if os.path.abspath(src) == os.path.abspath(dst):
             continue
         if not os.path.isfile(dst):
@@ -134,16 +119,10 @@ def verify_convenience_mirrors(published_manifest, output_dir, top_n=None):
             )
 
 
-def mirror_convenience_artifacts(
-    generation_top_path,
-    generation_chart_path,
-    output_dir,
-    top_n=None,
-):
-    """Atomically mirror small convenience artifacts (`top_<N>.csv`, `segment_age.png`) to `output_dir`."""
-    effective_top_n = _infer_top_n(generation_top_path, explicit_top_n=top_n)
+def mirror_convenience_artifacts(generation_top_path, generation_chart_path, output_dir):
+    """Atomically mirror small convenience artifacts (`top_25.csv`, `segment_age.png`) to `output_dir`."""
     mirrors = (
-        (generation_top_path, os.path.join(output_dir, f"top_{effective_top_n}.csv")),
+        (generation_top_path, os.path.join(output_dir, f"top_{config.TOP_N}.csv")),
         (generation_chart_path, os.path.join(output_dir, os.path.basename(config.CHART_PNG))),
     )
     for src, dst in mirrors:
@@ -160,7 +139,6 @@ def validate_generation(
     previous_manifest=None,
     allow_volume_change=False,
     check_mirrors=False,
-    top_n=None,
 ):
     """Validate artifact integrity, count reconciliation, and volume plausibility."""
     if not isinstance(published_manifest, dict):
@@ -291,8 +269,7 @@ def validate_generation(
             )
 
     top_df = pd.read_csv(resolved["top_csv"], dtype=str)
-    effective_top_n = _infer_top_n(resolved["top_csv"], explicit_top_n=top_n)
-    expected_top = min(effective_top_n, counts["accounts_ranked"])
+    expected_top = min(config.TOP_N, counts["accounts_ranked"])
     if len(top_df) != expected_top:
         raise ValueError(
             f"Top-N CSV row count ({len(top_df):,}) != expected ({expected_top:,})."
@@ -306,7 +283,7 @@ def validate_generation(
         )
 
     if check_mirrors:
-        verify_convenience_mirrors(published_manifest, output_dir, top_n=effective_top_n)
+        verify_convenience_mirrors(published_manifest, output_dir)
 
     if previous_manifest is not None and not allow_volume_change:
         if not isinstance(previous_manifest, dict):
