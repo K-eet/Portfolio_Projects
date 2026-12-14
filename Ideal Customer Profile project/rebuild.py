@@ -18,6 +18,7 @@ Usage:
 """
 
 import argparse
+import json
 import os
 import shutil
 import tempfile
@@ -226,10 +227,16 @@ def validate_generation(
             f"undated_skipped ({undated_skipped:,}) "
             f"!= segment_companies ({counts['segment_companies']:,})."
         )
-    if counts["accounts_ranked"] + counts["groups_collapsed"] != counts["scored_companies"]:
+    exact_duplicates_dropped = counts.get("exact_duplicates_dropped", 0)
+    if not isinstance(exact_duplicates_dropped, int) or exact_duplicates_dropped < 0:
+        raise ValueError(
+            f"Manifest count 'exact_duplicates_dropped' is invalid: {exact_duplicates_dropped!r}."
+        )
+    if counts["accounts_ranked"] + counts["groups_collapsed"] + exact_duplicates_dropped != counts["scored_companies"]:
         raise ValueError(
             f"Count mismatch: accounts_ranked ({counts['accounts_ranked']:,}) + "
-            f"groups_collapsed ({counts['groups_collapsed']:,}) "
+            f"groups_collapsed ({counts['groups_collapsed']:,}) + "
+            f"exact_duplicates_dropped ({exact_duplicates_dropped:,}) "
             f"!= scored_companies ({counts['scored_companies']:,})."
         )
 
@@ -271,12 +278,23 @@ def validate_generation(
                 f"!= scored CSV distinct scores ({actual_distinct:,})."
             )
     if "GroupCompanies" in scored_df.columns:
-        actual_entities = int(pd.to_numeric(scored_df["GroupCompanies"], errors="raise").sum())
-        if actual_entities > counts["scored_companies"] or actual_entities < counts["accounts_ranked"]:
+        group_counts = pd.to_numeric(scored_df["GroupCompanies"], errors="raise").astype(int)
+        if "GroupMemberCompanyNumbers" in scored_df.columns:
+            for comp_no, expected_n, raw_members in zip(
+                scored_df["CompanyNumber"], group_counts, scored_df["GroupMemberCompanyNumbers"]
+            ):
+                members = json.loads(raw_members)
+                if not isinstance(members, list) or len(members) != expected_n or comp_no not in members:
+                    raise ValueError(
+                        f"GroupCompanies ({expected_n}) does not reconcile with "
+                        f"GroupMemberCompanyNumbers for company {comp_no!r}."
+                    )
+        actual_entities = int(group_counts.sum())
+        expected_entities = counts["scored_companies"] - exact_duplicates_dropped
+        if actual_entities != expected_entities:
             raise ValueError(
-                f"Scored CSV GroupCompanies total ({actual_entities:,}) does not reconcile with "
-                f"accounts_ranked ({counts['accounts_ranked']:,}) and "
-                f"scored_companies ({counts['scored_companies']:,})."
+                f"Scored CSV GroupCompanies total ({actual_entities:,}) != expected "
+                f"legal entities ({expected_entities:,})."
             )
 
     top_df = pd.read_csv(resolved["top_csv"], dtype=str)
@@ -393,36 +411,53 @@ def rebuild(
         )
         return {"skipped": True, "manifest": existing}
 
-    cache_verified = _cached_zip_matches_remote(zip_path, snapshot, head_info, existing)
-    force_download = os.path.exists(zip_path) and not cache_verified
-    download_info = get_data.download(
-        snapshot.url, zip_path, session=http, force=force_download
-    )
-    etag = download_info.etag if not download_info.cached else (head_info or {}).get("etag")
-
-    if (
-        skip_if_unchanged
-        and existing_valid
-        and existing
-        and existing.get("source_sha256") == download_info.sha256
-    ):
-        _ensure_mirrors_synced(existing, output_dir)
-        print(
-            f"Snapshot {snapshot.filename} (sha256={download_info.sha256[:12]}...) "
-            f"matches {manifest_path} — nothing to do."
-        )
-        return {"skipped": True, "manifest": existing}
-
     os.makedirs(output_dir, exist_ok=True)
-    generation_id, generation_dir = _allocate_generation_dir(
-        output_dir, snapshot.snapshot_date, download_info.sha256
-    )
-    committed = False
     with tempfile.TemporaryDirectory(prefix=".rebuild-", dir=output_dir) as stage_dir:
+        # Stage the archive in a run-private directory so concurrent rebuilds of the
+        # same snapshot date cannot overwrite each other's ZIP between download and filter.
+        run_zip_path = os.path.join(stage_dir, snapshot.filename)
+        cache_verified = _cached_zip_matches_remote(zip_path, snapshot, head_info, existing)
+        download_info = None
+        if cache_verified:
+            try:
+                shutil.copyfile(zip_path, run_zip_path)
+                get_data.validate_zip_archive(run_zip_path)
+                download_info = get_data.DownloadInfo(
+                    path=run_zip_path,
+                    sha256=get_data.sha256_file(run_zip_path),
+                    size_bytes=os.path.getsize(run_zip_path),
+                    etag=(head_info or {}).get("etag"),
+                    cached=True,
+                )
+            except get_data.ARCHIVE_CORRUPTION_ERRORS:
+                download_info = None
+        if download_info is None:
+            download_info = get_data.download(
+                snapshot.url, run_zip_path, session=http, force=True
+            )
+        etag = download_info.etag if not download_info.cached else (head_info or {}).get("etag")
+
+        if (
+            skip_if_unchanged
+            and existing_valid
+            and existing
+            and existing.get("source_sha256") == download_info.sha256
+        ):
+            _ensure_mirrors_synced(existing, output_dir)
+            print(
+                f"Snapshot {snapshot.filename} (sha256={download_info.sha256[:12]}...) "
+                f"matches {manifest_path} — nothing to do."
+            )
+            return {"skipped": True, "manifest": existing}
+
+        generation_id, generation_dir = _allocate_generation_dir(
+            output_dir, snapshot.snapshot_date, download_info.sha256
+        )
+        committed = False
         run_segment_csv = os.path.join(stage_dir, "segment.csv")
         run_segment_meta = os.path.join(stage_dir, "segment_meta.json")
         try:
-            filter_counts = get_data.filter_archive(zip_path, run_segment_csv)
+            filter_counts = get_data.filter_archive(run_zip_path, run_segment_csv)
             if filter_counts["companies_scanned"] == 0 or filter_counts["segment_companies"] == 0:
                 raise ValueError(
                     f"Archive {snapshot.filename} produced {filter_counts['segment_companies']} eligible "
@@ -463,6 +498,7 @@ def rebuild(
                 "segment_companies": filter_counts["segment_companies"],
                 "scored_companies": pipeline_result["scored_companies"],
                 "undated_skipped": pipeline_result.get("undated_skipped", 0),
+                "exact_duplicates_dropped": pipeline_result.get("exact_duplicates_dropped", 0),
                 "groups_collapsed": pipeline_result["groups_collapsed"],
                 "accounts_ranked": pipeline_result["accounts_ranked"],
                 "distinct_scores": pipeline_result["distinct_scores"],
@@ -503,12 +539,15 @@ def rebuild(
             if not committed:
                 shutil.rmtree(generation_dir, ignore_errors=True)
 
-        # Publish convenience mirrors and cached segment after the atomic pointer switch.
+        # Publish convenience mirrors and shared caches after the atomic pointer switch.
         # Remove any stale segment metadata before replacing segment_csv so an
         # interruption between the two copies cannot pair new rows with an old snapshot date.
         _mirror_convenience_artifacts(
             pipeline_result["top_path"], generation_chart_path, output_dir
         )
+        if not download_info.cached:
+            with manifest_mod.atomic_output_path(zip_path) as tmp_zip:
+                shutil.copyfile(run_zip_path, tmp_zip)
         if os.path.exists(segment_meta_path):
             os.unlink(segment_meta_path)
         with manifest_mod.atomic_output_path(segment_csv) as tmp_seg:

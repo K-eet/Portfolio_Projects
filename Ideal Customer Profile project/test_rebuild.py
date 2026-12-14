@@ -166,6 +166,7 @@ def test_rebuild_latest_writes_immutable_generation_and_pointer_manifest(tmp_pat
         "segment_companies": 2,
         "scored_companies": 2,
         "undated_skipped": 0,
+        "exact_duplicates_dropped": 0,
         "groups_collapsed": 1,
         "accounts_ranked": 1,
         "distinct_scores": 1,
@@ -482,21 +483,26 @@ def test_previous_generation_remains_readable_after_new_publish(tmp_path):
 
     rebuild.rebuild(snapshot_date="2026-12-13", **kwargs)
     pub1, paths1 = manifest.load_published_generation(kwargs["manifest_path"])
-    pinned_scored_csv = paths1["scored_csv"]
 
-    # Publish a second generation; the reader that pinned generation 1 must still succeed.
-    session.zip_bytes = _zip_from_rows([
-        _make_row("SECOND GEN LTD", "90000002"),
-        _make_row("SECOND GEN 2 LTD", "90000003", postcode="W1S 1BJ"),
-        _make_row("MANCHESTER LTD", "90000004", postcode="M1 4BT"),
-    ])
-    session.etag = '"etag-gen2"'
-    rebuild.rebuild(snapshot_date="2026-12-13", **kwargs)
+    # Publish gen 2, gen 3, and gen 4; RETAINED_GENERATIONS=3 keeps gen 2, 3, 4
+    # (so a reader pinned to gen 2 survives two newer rebuilds) and prunes gen 1.
+    pinned = {}
+    for idx, label in ((2, "SECOND GEN LTD"), (3, "THIRD GEN LTD"), (4, "FOURTH GEN LTD")):
+        session.zip_bytes = _zip_from_rows([
+            _make_row(label, f"9000000{idx}"),
+            _make_row(f"{label} B", f"9000001{idx}", postcode="W1S 1BJ"),
+            _make_row("MANCHESTER LTD", f"9000002{idx}", postcode="M1 4BT"),
+        ])
+        session.etag = f'"etag-gen{idx}"'
+        rebuild.rebuild(snapshot_date="2026-12-13", **kwargs)
+        pub, paths = manifest.load_published_generation(kwargs["manifest_path"])
+        pinned[idx] = (pub["generation"], paths["scored_csv"])
 
-    pub2, _ = manifest.load_published_generation(kwargs["manifest_path"])
-    assert pub2["generation"] != pub1["generation"]
-    assert os.path.isfile(pinned_scored_csv)
-    assert list(pd.read_csv(pinned_scored_csv)["CompanyName"]) == ["DÔME DEVELOPMENTS LTD"]
+    assert not os.path.exists(paths1["scored_csv"])
+    assert os.path.isfile(pinned[2][1])
+    assert os.path.isfile(pinned[3][1])
+    assert os.path.isfile(pinned[4][1])
+    assert "SECOND GEN LTD" in list(pd.read_csv(pinned[2][1])["CompanyName"])
 
 
 def test_concurrent_rebuilds_do_not_mix_november_rows_into_december_manifest(tmp_path, monkeypatch):
@@ -569,3 +575,88 @@ def test_validate_generation_fails_closed_on_malformed_previous_manifest(tmp_pat
             output_dir=kwargs["output_dir"],
             previous_manifest={"counts": {}},
         )
+
+
+def test_same_date_concurrent_rebuilds_do_not_mix_zip_and_manifest(tmp_path, monkeypatch):
+    zip_a = _zip_from_rows([_make_row("RUN A DEV LTD", "60000001", postcode="W1S 1BJ")])
+    zip_b = _zip_from_rows([_make_row("RUN B DEV LTD", "60000002", postcode="SW6 5BP")])
+
+    session_a = _FakeSession(zip_a, etag='"etag-same-date-A"')
+    session_b = _FakeSession(zip_b, etag='"etag-same-date-B"')
+    kwargs_a = _rebuild_kwargs(tmp_path, session_a)
+    kwargs_b = _rebuild_kwargs(tmp_path, session_b)
+
+    real_filter = get_data.filter_archive
+    interleaved = {"done": False}
+
+    def _interleaving_filter(zip_path, output_csv):
+        if not interleaved["done"]:
+            interleaved["done"] = True
+            rebuild.rebuild(snapshot_date="2026-12-13", **kwargs_b)
+        return real_filter(zip_path, output_csv)
+
+    monkeypatch.setattr(get_data, "filter_archive", _interleaving_filter)
+
+    res_a = rebuild.rebuild(snapshot_date="2026-12-13", **kwargs_a)
+    man_a = res_a["manifest"]
+    assert man_a["source_etag"] == '"etag-same-date-A"'
+    scored_a = os.path.join(kwargs_a["output_dir"], man_a["artifacts"]["scored_csv"]["path"])
+    assert list(pd.read_csv(scored_a)["CompanyName"]) == ["RUN A DEV LTD"]
+
+
+def test_standalone_pipeline_publishes_validated_generation_and_rejects_missing_meta(tmp_path):
+    session = _FakeSession(_build_sample_zip_bytes(), etag='"etag-standalone"')
+    kwargs = _rebuild_kwargs(tmp_path, session)
+    rebuild.rebuild(snapshot_date="2026-12-13", **kwargs)
+
+    # Standalone pipeline.run() must preserve a validated generation pointer and synced mirrors.
+    pipeline.run(
+        segment_csv=kwargs["segment_csv"],
+        output_dir=kwargs["output_dir"],
+        meta_path=kwargs["segment_meta_path"],
+        manifest_path=kwargs["manifest_path"],
+        publish_manifest=True,
+    )
+    pub = manifest.load_manifest(kwargs["manifest_path"])
+    assert pub.get("generation")
+    assert set((pub.get("artifacts") or {}).keys()) == {"scored_csv", "top_csv", "chart_png"}
+    rebuild.validate_generation(pub, output_dir=kwargs["output_dir"], check_mirrors=True)
+
+    # Missing segment_meta.json must refuse to borrow the newer manifest date implicitly.
+    os.unlink(kwargs["segment_meta_path"])
+    with pytest.raises(ValueError, match="Segment metadata .* is missing"):
+        pipeline.run(
+            segment_csv=kwargs["segment_csv"],
+            output_dir=kwargs["output_dir"],
+            meta_path=kwargs["segment_meta_path"],
+            manifest_path=kwargs["manifest_path"],
+            publish_manifest=True,
+        )
+
+
+def test_validate_generation_rejects_group_companies_undercount(tmp_path):
+    session = _FakeSession(_build_sample_zip_bytes(), etag='"etag-group"')
+    kwargs = _rebuild_kwargs(tmp_path, session)
+    out_dir = tmp_path / "outputs"
+
+    res = rebuild.rebuild(snapshot_date="2026-12-13", **kwargs)
+    pub = dict(res["manifest"])
+    scored_path = out_dir / pub["artifacts"]["scored_csv"]["path"]
+    top_path = out_dir / pub["artifacts"]["top_csv"]["path"]
+
+    # Mutate GroupCompanies from 2 -> 1 in both CSVs (keeping GroupMemberCompanyNumbers)
+    # and recompute hashes/sizes so only GroupCompanies reconciliation catches it.
+    for path, comp in ((scored_path, "gzip"), (top_path, None)):
+        df = pd.read_csv(path, dtype=str)
+        assert int(df.loc[0, "GroupCompanies"]) == 2
+        df.loc[0, "GroupCompanies"] = "1"
+        df.to_csv(path, index=False, compression=comp)
+
+    tampered = dict(pub)
+    tampered["artifacts"] = {
+        **pub["artifacts"],
+        "scored_csv": rebuild._artifact_record(str(scored_path), str(out_dir)),
+        "top_csv": rebuild._artifact_record(str(top_path), str(out_dir)),
+    }
+    with pytest.raises(ValueError, match="GroupCompanies"):
+        rebuild.validate_generation(tampered, output_dir=str(out_dir))

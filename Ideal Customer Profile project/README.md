@@ -60,9 +60,15 @@ not a guarantee that one eligible company outranks another.
 | 4 | Get Living Group (Middlewood Locks) Developments Limited | 8.4 | FULL | 3 | 34 | 98.4 |
 | 5 | Thames Plaza Plc | 8.3 | FULL | 3 | 2 | 98.4 |
 
-The active generation is pointed to by [`outputs/manifest.json`](outputs/manifest.json) (holding
-compressed `scored_segment.csv.gz`, `top_25.csv`, and `segment_age.png` under `outputs/generations/`,
-with [`outputs/top_25.csv`](outputs/top_25.csv) and `outputs/segment_age.png` mirrored for static readers).
+The active generation is pointed to atomically by [`outputs/manifest.json`](outputs/manifest.json)
+(holding compressed `scored_segment.csv.gz`, `top_25.csv`, and `segment_age.png` under
+`outputs/generations/`, with [`outputs/top_25.csv`](outputs/top_25.csv) and `outputs/segment_age.png`
+mirrored for static readers). Publication is designed for a single-writer monthly job: the three
+latest generations are retained (not leased to readers, so a reader pinned to an older generation
+survives two newer rebuilds but not a third), and the flat mirror files are copied after the pointer
+switch, so an interrupted mirror copy leaves `outputs/top_25.csv` or `outputs/segment_age.png` stale
+until the next run repairs them (`python rebuild.py --validate-only` checks mirror parity before
+committing).
 
 At default weights the app preserves the committed export's scores and pipeline order, including
 historical ties. New rebuilds and app reweighting break ties in the one-decimal score by company
@@ -166,19 +172,21 @@ in the historical CSV). New exports keep full component precision and explicit r
 
 ### Rebuilding the ranking from the register
 
-The committed CSVs are the no-download path. Rebuild the historical ranking only if you have the
-matching Companies House archive or a cached `data/segment.csv` from that snapshot. The configured
-September 2026 archive is no longer available at its public URL (HTTP 404).
+The committed outputs are the no-download path. To rebuild from the live Companies House register
+on a clean clone:
 
 ```bash
-python get_data.py     # only if you have the matching archive in data/ but no cached segment
-python pipeline.py     # scores and ranks data/segment.csv
-python chart.py        # writes outputs/segment_age.png
+python rebuild.py --latest              # discovers the latest ZIP (~493 MB), filters, scores, charts & writes outputs/manifest.json
+python rebuild.py --snapshot 2026-12-13 # rebuilds from a specific snapshot date
+python -m pytest -q                     # runs the tests without a download
 ```
 
-Run `get_data.py` again if you change the segment definition (the SIC codes or geography).
-A weight-only change needs only `pipeline.py`. Rows with missing or future incorporation dates
-are not scored. Run `python -m pytest -q` without a download.
+`rebuild.py --latest --skip-if-unchanged` checks the Companies House index and skips rebuilding when
+the published generation is intact and matches `outputs/manifest.json` (via `HEAD` ETag before
+downloading, or SHA-256 after downloading when no ETag is returned). Rows with missing or future
+incorporation dates are not scored. If you only change the scoring weights in `config.py`, run
+`python pipeline.py` (which publishes a new validated generation and mirrors `outputs/top_25.csv`
+and `outputs/segment_age.png`).
 
 ## Using it for a different market
 

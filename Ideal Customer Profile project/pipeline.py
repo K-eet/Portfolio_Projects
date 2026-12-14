@@ -13,11 +13,14 @@ import argparse
 import hashlib
 import json
 import os
+import shutil
 from datetime import date, datetime
 
 import pandas as pd
 
+import chart
 import config
+import get_data
 from manifest import atomic_output_path, build_manifest, load_manifest, save_manifest
 import scoring
 from get_data import SIC_COLUMNS
@@ -189,57 +192,109 @@ def _resolve_as_of(
     return resolve_snapshot_date(meta_path=meta_path, manifest_path=manifest_path)
 
 
-def _sync_manifest(
+def _allocate_standalone_generation(output_dir, snapshot_date, segment_sha256):
+    generations_root = os.path.join(output_dir, "generations")
+    os.makedirs(generations_root, exist_ok=True)
+    base_id = f"{snapshot_date}-{segment_sha256[:8]}"
+    suffix = 0
+    while True:
+        gen_id = base_id if suffix == 0 else f"{base_id}-{suffix}"
+        gen_dir = os.path.join(generations_root, gen_id)
+        try:
+            os.makedirs(gen_dir, exist_ok=False)
+            return gen_id, gen_dir
+        except FileExistsError:
+            suffix += 1
+
+
+def _artifact_record(path, output_dir):
+    rel_path = os.path.relpath(os.path.abspath(path), os.path.abspath(output_dir))
+    return {
+        "path": rel_path.replace(os.sep, "/"),
+        "sha256": get_data.sha256_file(path),
+        "size_bytes": os.path.getsize(path),
+    }
+
+
+def _publish_standalone_generation(
     *,
+    accounts,
     reference_date,
     scoring_counts,
+    segment_csv,
+    output_dir,
+    top_n,
     meta_path,
     manifest_path,
 ):
-    """Update outputs/manifest.json after standalone pipeline runs so metadata never drifts.
-
-    Standalone scoring updates the ranked CSVs without regenerating the age chart,
-    so source_sha256 and source_etag are cleared to ensure `rebuild --skip-if-unchanged`
-    still runs a complete publication pass and records the verified remote fingerprint.
-    """
+    """Publish standalone `python pipeline.py` outputs as a validated immutable generation."""
     segment_meta = load_manifest(meta_path)
     existing = load_manifest(manifest_path)
+    base = segment_meta or existing
+    if not base:
+        full_path = os.path.join(output_dir, config.SCORED_OUTPUT_FILENAME)
+        top_path = os.path.join(output_dir, f"top_{top_n}.csv")
+        with atomic_output_path(full_path) as tmp_full:
+            accounts.to_csv(tmp_full, index=False, compression="gzip")
+        with atomic_output_path(top_path) as tmp_top:
+            accounts.head(top_n).to_csv(tmp_top, index=False)
+        return full_path, top_path
 
-    if segment_meta:
-        seg_counts = segment_meta.get("counts") or {}
-        counts = {
-            "companies_scanned": seg_counts.get("companies_scanned"),
-            "bad_rows_skipped": seg_counts.get("bad_rows_skipped"),
-            **scoring_counts,
+    source_snapshot = base.get("snapshot_date") or reference_date.isoformat()
+    base_counts = base.get("counts") or {}
+    counts = {
+        "companies_scanned": base_counts.get("companies_scanned", scoring_counts["segment_companies"]),
+        "bad_rows_skipped": base_counts.get("bad_rows_skipped", 0),
+        **scoring_counts,
+    }
+    seg_sha = get_data.sha256_file(segment_csv)
+    generation_id, generation_dir = _allocate_standalone_generation(
+        output_dir, source_snapshot, seg_sha
+    )
+    committed = False
+    try:
+        full_path = os.path.join(generation_dir, config.SCORED_OUTPUT_FILENAME)
+        top_path = os.path.join(generation_dir, f"top_{top_n}.csv")
+        chart_path = os.path.join(generation_dir, os.path.basename(config.CHART_PNG))
+        with atomic_output_path(full_path) as tmp_full:
+            accounts.to_csv(tmp_full, index=False, compression="gzip")
+        with atomic_output_path(top_path) as tmp_top:
+            accounts.head(top_n).to_csv(tmp_top, index=False)
+        chart.build(accounts, chart_path, snapshot_date=source_snapshot)
+
+        artifacts = {
+            "scored_csv": _artifact_record(full_path, output_dir),
+            "top_csv": _artifact_record(top_path, output_dir),
+            "chart_png": _artifact_record(chart_path, output_dir),
         }
-        source_snapshot = segment_meta.get("snapshot_date") or reference_date.isoformat()
         updated = build_manifest(
             snapshot_date=source_snapshot,
             scored_as_of=reference_date.isoformat(),
-            source_file=segment_meta.get("source_file"),
-            source_url=segment_meta.get("source_url"),
+            source_file=base.get("source_file"),
+            source_url=base.get("source_url"),
             source_sha256=None,
             source_etag=None,
-            source_size_bytes=segment_meta.get("source_size_bytes") or 0,
+            source_size_bytes=base.get("source_size_bytes") or 0,
             counts=counts,
+            generation=generation_id,
+            artifacts=artifacts,
         )
+        save_manifest(updated, os.path.join(generation_dir, os.path.basename(manifest_path)))
         save_manifest(updated, manifest_path)
-        return
+        committed = True
+    finally:
+        if not committed:
+            shutil.rmtree(generation_dir, ignore_errors=True)
 
-    if existing:
-        source_snapshot = existing.get("snapshot_date") or reference_date.isoformat()
-        counts = {**(existing.get("counts") or {}), **scoring_counts}
-        updated = build_manifest(
-            snapshot_date=source_snapshot,
-            scored_as_of=reference_date.isoformat(),
-            source_file=existing.get("source_file"),
-            source_url=existing.get("source_url"),
-            source_sha256=None,
-            source_etag=None,
-            source_size_bytes=existing.get("source_size_bytes") or 0,
-            counts=counts,
-        )
-        save_manifest(updated, manifest_path)
+    for src, flat_name in (
+        (top_path, f"top_{top_n}.csv"),
+        (chart_path, os.path.basename(config.CHART_PNG)),
+    ):
+        dst = os.path.join(output_dir, flat_name)
+        if os.path.abspath(src) != os.path.abspath(dst):
+            with atomic_output_path(dst) as tmp_dst:
+                shutil.copyfile(src, tmp_dst)
+    return full_path, top_path
 
 
 def run(
@@ -276,38 +331,49 @@ def run(
 
     # Scored as at the snapshot date, not today. Ages and overdue flags must
     # not drift every time the script is re-run against a fixed CSV.
+    if publish_manifest and as_of is None and load_manifest(meta_path) is None and load_manifest(manifest_path) is not None:
+        raise ValueError(
+            f"Segment metadata {meta_path} is missing while {manifest_path} exists — "
+            "run `python rebuild.py --latest` or pass `--as-of YYYY-MM-DD` explicitly."
+        )
     reference_date = _resolve_as_of(as_of, meta_path=meta_path, manifest_path=manifest_path)
     scored = score_segment(segment, reference_date)
 
     accounts = collapse_corporate_groups(scored)
     undated_skipped = len(segment) - len(scored)
-    groups_collapsed = len(scored) - len(accounts)
     legal_entities = int(accounts["GroupCompanies"].sum()) if not accounts.empty else 0
+    exact_duplicates_dropped = len(scored) - legal_entities
+    groups_collapsed = legal_entities - len(accounts)
     print(f"Ranked {len(accounts):,} representatives from {legal_entities:,} legal entities "
           f"({legal_entities - len(accounts):,} additional heuristic group members)")
-
-    full_path = os.path.join(output_dir, config.SCORED_OUTPUT_FILENAME)
-    top_path = os.path.join(output_dir, f"top_{top_n}.csv")
-    with atomic_output_path(full_path) as tmp_full:
-        accounts.to_csv(tmp_full, index=False, compression="gzip")
-    with atomic_output_path(top_path) as tmp_top:
-        accounts.head(top_n).to_csv(tmp_top, index=False)
 
     scoring_counts = {
         "segment_companies": len(segment),
         "scored_companies": len(scored),
         "undated_skipped": undated_skipped,
+        "exact_duplicates_dropped": exact_duplicates_dropped,
         "groups_collapsed": groups_collapsed,
         "accounts_ranked": len(accounts),
         "distinct_scores": int(accounts["Score"].nunique()) if not accounts.empty else 0,
     }
     if publish_manifest:
-        _sync_manifest(
+        full_path, top_path = _publish_standalone_generation(
+            accounts=accounts,
             reference_date=reference_date,
             scoring_counts=scoring_counts,
+            segment_csv=segment_csv,
+            output_dir=output_dir,
+            top_n=top_n,
             meta_path=meta_path,
             manifest_path=manifest_path,
         )
+    else:
+        full_path = os.path.join(output_dir, config.SCORED_OUTPUT_FILENAME)
+        top_path = os.path.join(output_dir, f"top_{top_n}.csv")
+        with atomic_output_path(full_path) as tmp_full:
+            accounts.to_csv(tmp_full, index=False, compression="gzip")
+        with atomic_output_path(top_path) as tmp_top:
+            accounts.head(top_n).to_csv(tmp_top, index=False)
 
     print(f"Ranked accounts -> {full_path}")
     print(f"Top {top_n} -> {top_path}")
