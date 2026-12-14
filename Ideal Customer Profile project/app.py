@@ -17,7 +17,7 @@ import pandas as pd
 import streamlit as st
 
 import config
-from pipeline import rank_accounts
+from pipeline import HEURISTIC_LINKAGE, rank_accounts
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 SCORED_CSV = os.path.join(HERE, config.OUTPUT_DIR, "scored_segment.csv")
@@ -33,7 +33,7 @@ COMPONENTS = {
 COMPONENT_HELP = {
     "industry_fit": "Is this the right sort of company? Graded by SIC code, not binary.",
     "lifecycle_fit": "Are they at the stage where the problem bites? Peaks at 4–9 years old.",
-    "commercial_substance": "Can they buy anything? Accounts size class plus live development finance.",
+    "commercial_substance": "Accounts size class and outstanding registered charges as proxies.",
     "filing_health": "Would a salesperson waste a morning here? Overdue filings pull it down.",
 }
 
@@ -41,8 +41,9 @@ COMPANY_URL = "https://find-and-update.company-information.service.gov.uk/compan
 
 
 @st.cache_data
-def load_accounts():
-    accounts = pd.read_csv(SCORED_CSV, dtype={"CompanyNumber": str}, float_precision="round_trip")
+def load_accounts(path, csv_mtime_ns):
+    """Cache a CSV version by path and modification time."""
+    accounts = pd.read_csv(path, dtype={"CompanyNumber": str}, float_precision="round_trip")
     # "SW6 5BP" -> "SW": the postcode area, which is how config defines London.
     accounts["PostcodeArea"] = (
         accounts["Postcode"].fillna("").str.upper().str.extract(r"^([A-Z]+)")[0].fillna("")
@@ -57,16 +58,15 @@ def load_accounts():
 
 
 def talking_points(row):
-    """The concrete facts an opening line could cite — the same signals the
-    three emails in notebook 4 are written from."""
+    """Facts the register can support without inferring active sites."""
     points = []
     if row["GroupCompanies"] > 1:
-        points.append(f"**{row['GroupCompanies']} companies** registered at the same address "
-                      "under the same name, most likely one SPV per scheme.")
+        points.append(f"**{row['GroupCompanies']} legal entities** matched on first name word "
+                      "and registered address. That suggests a possible link, not common ownership.")
     if row["MortgagesOutstanding"] > 0:
         plural = "s" if row["MortgagesOutstanding"] != 1 else ""
-        points.append(f"**{row['MortgagesOutstanding']} outstanding charge{plural}**, usually "
-                      "development finance, so roughly that many live sites.")
+        points.append(f"**{row['MortgagesOutstanding']} outstanding registered charge{plural}**. "
+                      "These do not identify active sites.")
     points.append(f"Incorporated **{row['Incorporated']}** ({row['AgeYears']} years old), "
                   f"filing **{str(row['AccountsCategory']).lower()}** accounts.")
     return points
@@ -74,7 +74,7 @@ def talking_points(row):
 
 st.set_page_config(page_title="Who should we call first?", page_icon="🎯", layout="wide")
 
-accounts = load_accounts()
+accounts = load_accounts(SCORED_CSV, os.stat(SCORED_CSV).st_mtime_ns)
 
 vendor = config.VENDOR_PROFILE[0].lower() + config.VENDOR_PROFILE[1:]
 st.title("Who should we call first?")
@@ -127,8 +127,7 @@ with st.sidebar:
                                 placeholder="All activities")
     age_range = st.slider("Company age (years)", 0.0, AGE_CAP, (0.0, AGE_CAP), step=0.5,
                           help=f"{AGE_CAP:.0f} means {AGE_CAP:.0f} and older.")
-    live_finance_only = st.checkbox("Only companies with outstanding charges",
-                                    help="Live development finance: roughly, sites being built now.")
+    has_charges_only = st.checkbox("Only companies with outstanding registered charges")
     top_n = st.select_slider("Accounts to show", [10, 25, 50, 100, 250], value=config.TOP_N)
 
 # ---------------------------------------------------------------------------
@@ -147,7 +146,7 @@ youngest, oldest = age_range
 view = view[view["AgeYears"] >= youngest]
 if oldest < AGE_CAP:
     view = view[view["AgeYears"] <= oldest]
-if live_finance_only:
+if has_charges_only:
     view = view[view["MortgagesOutstanding"] > 0]
 
 if view.empty:
@@ -194,8 +193,8 @@ st.dataframe(
         "CommercialSubstance": st.column_config.ProgressColumn("Substance", **component_bar),
         "FilingHealth": st.column_config.ProgressColumn("Filing", **component_bar),
         "AgeYears": st.column_config.NumberColumn("Age", format="%.1f"),
-        "GroupCompanies": st.column_config.NumberColumn("Group", help="Companies in the SPV family"),
-        "MortgagesOutstanding": st.column_config.NumberColumn("Live charges"),
+        "GroupCompanies": st.column_config.NumberColumn("Matched entities", help="Heuristic count, not a site count"),
+        "MortgagesOutstanding": st.column_config.NumberColumn("Outstanding charges"),
         "Link": st.column_config.LinkColumn("Register", display_text="Open ↗"),
     },
 )
@@ -229,18 +228,21 @@ with right:
     st.markdown("**What an opening line could cite**")
     for point in talking_points(row):
         st.markdown(f"- {point}")
+    if row.get("LinkageConfidence") == HEURISTIC_LINKAGE:
+        st.caption(f"Heuristic linkage. Member company numbers: {row['GroupMemberCompanyNumbers']}")
+    elif row["GroupCompanies"] > 1:
+        st.caption("This historical export did not retain the other member company numbers.")
     st.markdown(f"[View on Companies House ↗]({COMPANY_URL.format(row['CompanyNumber'])})")
 
 with st.expander("What this is not"):
     st.markdown(
-        "- **A prioritisation, not a qualification.** Outstanding charges are read as a *positive* "
-        "signal — live development finance — which inverts the credit-risk convention. A busy "
-        "developer and an over-leveraged one look the same here, so keep payment-risk checks separate.\n"
+        "- **A prioritisation, not a qualification.** Outstanding registered charges are a positive "
+        "proxy in this model, not proof of development activity. Keep payment-risk checks separate.\n"
         "- **No revenue data.** Companies House publishes no turnover for small companies; size is "
         "inferred from the accounts category.\n"
         "- **Registered address is not trading address**, and SIC codes are self-declared.\n"
-        "- **SPV families were collapsed under the model's default weights**, so each family is "
-        "represented by the company that scored best under those weights.\n\n"
+        "- **Possible company groups are heuristic.** The highest-ranked legal entity under the "
+        "default weights represents each match. Reweighting does not change the representative.\n\n"
         f"Data: Companies House Free Company Data Product, snapshot {config.SNAPSHOT_DATE}. "
         "Contains public sector information licensed under the Open Government Licence v3.0."
     )

@@ -39,7 +39,7 @@ team can see why an account ranks where it does and disagree with it.
 |---|---|
 | Companies scanned | 5,689,367 |
 | Passed the segment filter | 156,107 |
-| Sibling companies merged into their group | 19,565 |
+| Additional legal entities matched by the historical grouping rule | 19,565 |
 | **Accounts ranked** | **136,542** |
 | Distinct scores | 807 |
 
@@ -50,7 +50,7 @@ at least one of six relevant SIC codes.
 
 **Top 5 accounts:**
 
-| # | Company | Age | Accounts | Live charges | Group size | Score |
+| # | Representative legal entity | Age | Accounts | Outstanding charges | Matched entities | Score |
 |---|---|---|---|---|---|---|
 | 1 | Sibner Group Ltd | 4.3 | GROUP | 3 | 2 | 100.0 |
 | 2 | DSBL HMO Portfolio Limited | 6.2 | GROUP | 4 | 32 | 100.0 |
@@ -74,23 +74,27 @@ effectively in alphabetical order. I added commercial substance, which uses the 
 measure of size and outstanding mortgage charges as a sign of active development. That cut the tie
 from 4,401 companies to 2.
 
-**The top of the list was one developer several times over.** `PEARL MK 340`, `PEARL MK 330` and
-`PEARL LUTTERWORTH 4400` are all registered at the same Mayfair address. Developers set up a
-separate company for each scheme to keep its finance separate, so the register is full of these
-special-purpose vehicles (SPVs). An SPV has no staff and no budget, so it is not something you can
-sell to. I merged companies that share both the first word of their name and their registered
-address, which folded 19,565 companies into their groups. The size of each group turned out to be
-useful in its own right: a developer with 42 SPVs is running about 42 schemes.
+**Several highly ranked legal entities looked related.** `PEARL MK 340`, `PEARL MK 330` and
+`PEARL LUTTERWORTH 4400` share a name stem and registered address. The pipeline uses the first
+word of the name, registered address line 1 and postcode as a heuristic key; missing fields do not
+produce a match. This can miss related companies or match unrelated ones. It does not establish
+ownership, identify a parent or count active schemes.
+
+Each ranked row represents one legal entity (`CompanyNumber`), selected by score and then company
+number. A rebuild keeps a stable `GroupID` for a matched key, the sorted member company numbers as
+a JSON array of strings (`GroupMemberCompanyNumbers`), and `LinkageConfidence` (`heuristic` or
+`not_linked`). `GroupCompanies` is the number of matched legal entities, including the representative.
+The committed snapshot predates these fields: it keeps the representative and count but cannot
+recover the omitted member numbers. Its published order is preserved.
 
 ## Mortgage charges count as a good sign
 
 A mortgage charge is debt secured against a company's assets. Lenders and credit agencies read a
 high number of charges as a risk, and on a credit report five outstanding charges is bad news.
 
-This project reads them the other way. Property development is funded by development finance, so
-each live charge roughly corresponds to a site being built now. A developer with five live charges
-is busy, which makes it a better sales prospect, even though it is also a worse credit risk. A
-developer with none is usually dormant, very small, or holding land it is not building on.
+This project treats outstanding registered charges as a positive financing proxy. A charge may
+secure development finance, but it does not say what is being financed or whether any site is
+active. No outstanding charges does not imply inactivity.
 
 The cost of this choice is that an over-leveraged developer close to administration looks the same
 as a busy one. Filing health catches the ones that have stopped filing, but a company can be in
@@ -101,7 +105,7 @@ to decide whether a customer can pay.
 
 Give the top 25 to one rep as a call order, and treat it as a list of leads to work through, not
 as qualified pipeline. Open each call with the fact that put the company on the list, such as its
-live charges or the number of schemes behind its SPVs. The three emails in notebook 4 do this.
+outstanding registered charges or the registered address shared by potentially related entities.
 
 Then record the outcome of every call against the four component scores. After a few weeks those
 outcomes are the data on who buys that the project currently lacks, and the weights can be adjusted
