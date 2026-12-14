@@ -1,6 +1,6 @@
 """
 scoring.py
-The lead score, as three independent components combined by a weighted sum.
+The lead score combines four components in a weighted sum.
 
 Kept as pure functions over primitives rather than as DataFrame operations so
 that each rule can be tested against a stated example — see test_scoring.py.

@@ -1,10 +1,10 @@
 """
 chart.py
-The one chart: how old the companies in the segment are, against the window
+The one chart: how old the ranked representative legal entities are, against the window
 the lifecycle score rewards.
 
 Deliberately a single chart rather than a dashboard. It has one job — to show
-that the scoring window sits over a real, populated part of the segment rather
+that the scoring window sits over a populated part of the ranking rather
 than over an empty stretch of the distribution — and a second chart would
 dilute rather than support that.
 
@@ -57,11 +57,11 @@ def build(scored, output_path):
             ha="center", va="bottom", fontsize=9, color=INK_SECONDARY, zorder=3)
 
     ax.set_title(
-        "London property developers by company age",
+        "Ranked representative legal entities by company age",
         fontsize=13, color=INK_PRIMARY, pad=18, loc="left",
     )
     ax.set_xlabel("Years since incorporation", fontsize=10, color=INK_SECONDARY)
-    ax.set_ylabel("Companies", fontsize=10, color=INK_SECONDARY)
+    ax.set_ylabel("Ranked representatives", fontsize=10, color=INK_SECONDARY)
 
     # Recessive grid and axes: the data is the only thing that should be dark.
     ax.grid(axis="y", color=GRID, linewidth=0.8, zorder=1)

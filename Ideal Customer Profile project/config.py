@@ -67,10 +67,8 @@ AGE_DECAY_END = 20.0
 # ---------------------------------------------------------------------------
 # Filing health
 # ---------------------------------------------------------------------------
-# A disqualifier layer, not a credit assessment. The only question being asked
-# is "would a salesperson waste a morning on this company", and overdue
-# statutory filings are the cheapest available proxy for a company that is
-# dormant, distressed or a shell.
+# Filing punctuality and accounts category can lower a score; neither excludes
+# a company or establishes creditworthiness.
 #
 # Note that this component deliberately ignores mortgage charges, which are
 # handled by commercial_substance below and with the opposite sign. The
@@ -146,9 +144,7 @@ SUBSTANCE_SIZE_SHARE = 0.65
 #
 # Industry fit stays the largest single weight because calling the wrong sort
 # of company is the most expensive mistake available. Filing health is
-# deliberately the smallest — it is a disqualifier, not a ranking signal, and
-# it does most of its work by dragging dead companies down rather than by
-# separating live ones.
+# deliberately the smallest; it can lower a score but does not exclude a company.
 WEIGHTS = {
     "industry_fit": 35,
     "lifecycle_fit": 25,
@@ -160,8 +156,7 @@ WEIGHTS = {
 # Data source
 # ---------------------------------------------------------------------------
 # Companies House Free Company Data Product: a monthly snapshot of every
-# company on the register. No API key, no rate limit, no terms that stop a
-# reviewer re-running this.
+# company on the register. No API key is required; older snapshots may expire.
 SNAPSHOT_DATE = "2026-09-01"
 BULK_URL = f"https://download.companieshouse.gov.uk/BasicCompanyDataAsOneFile-{SNAPSHOT_DATE}.zip"
 

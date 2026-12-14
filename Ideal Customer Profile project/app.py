@@ -79,7 +79,7 @@ st.title("Who should we call first?")
 st.markdown(
     f"A target-account model over the Companies House register for a hypothetical vendor: "
     f"*{vendor}*. It narrows 5.7 million UK companies to "
-    f"**{len(accounts):,} London-registered developer accounts** and ranks them by a "
+    f"**{len(accounts):,} London-registered prospects** and ranks them by a "
     f"four-part score. **The weights are yours to argue with** — change them below and the "
     f"list re-orders; narrow the segment in the sidebar. "
     f"[How it works](https://github.com/K-eet/Portfolio_Projects/tree/main/Ideal%20Customer%20Profile%20project)"

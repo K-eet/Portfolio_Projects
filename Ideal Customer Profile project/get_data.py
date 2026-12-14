@@ -5,8 +5,7 @@ Download the Companies House monthly snapshot and cut it down to the segment.
 The source file is ~400MB zipped and ~2GB as CSV across roughly 5 million
 companies, which is too large to commit and too slow to re-read on every
 iteration. This script does the expensive pass once — stream, filter, discard —
-and writes data/segment.csv, a few thousand rows that the rest of the pipeline
-and the notebook can load in a second.
+and writes data/segment.csv for the rest of the pipeline and the notebook.
 
 Re-run this only when the segment definition in config.py changes (SIC codes or
 geography). Changing the *weights* does not require a re-run: the filter and
@@ -28,28 +27,21 @@ from scoring import parse_sic_code
 SIC_COLUMNS = ("SICCode.SicText_1", "SICCode.SicText_2",
                "SICCode.SicText_3", "SICCode.SicText_4")
 
-# 15 of the 55 columns. Naming them explicitly keeps peak memory in the low
-# hundreds of MB rather than several GB, and documents what the score is
-# allowed to see.
+# Read only the fields used for selection, scoring or export.
 WANTED_COLUMNS = [
     "CompanyName",
     "CompanyNumber",
     "RegAddress.AddressLine1",
     "RegAddress.PostTown",
     "RegAddress.PostCode",
-    "CompanyCategory",
     "CompanyStatus",
     "IncorporationDate",
     "Accounts.NextDueDate",
-    "Accounts.LastMadeUpDate",
     "Accounts.AccountCategory",
     "ConfStmtNextDueDate",
     "Mortgages.NumMortCharges",
     "Mortgages.NumMortOutstanding",
-    "SICCode.SicText_1",
-    "SICCode.SicText_2",
-    "SICCode.SicText_3",
-    "SICCode.SicText_4",
+    *SIC_COLUMNS,
 ]
 
 CHUNK_ROWS = 250_000
@@ -95,11 +87,8 @@ def postcode_area(postcode):
 def is_in_segment(row):
     """Does this company belong in the target segment at all?
 
-    Three gates, all cheap, applied before any scoring: the company must be
-    trading, be registered in a London postal district, and declare at least
-    one SIC code the vendor's product speaks to. Everything that survives is
-    then *ranked* by score — the filter decides membership, the score decides
-    order.
+    Require Active register status (not verified trading), a London
+    registration postcode, and at least one relevant SIC in any slot.
     """
     if str(row["CompanyStatus"]).strip() != "Active":
         return False
