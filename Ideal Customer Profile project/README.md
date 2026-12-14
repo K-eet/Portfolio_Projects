@@ -32,12 +32,12 @@ of 100.
 The weights are set by hand. There is no data on which of these companies have bought software, so
 there is nothing to train a model on. A hand-weighted score also has the advantage that a sales
 team can see why an account ranks where it does and disagree with it.
-## Results
+## Historical results (September 2026 snapshot)
 
 | | |
 |---|---|
 | Companies scanned | 5,689,367 |
-| Passed the segment filter | 156,107 |
+| Passed the segment filter | 156,107 (2.74%) |
 | Additional legal entities matched by the historical grouping rule | 19,565 |
 | **Accounts ranked** | **136,542** |
 | Distinct scores in the committed CSV | 802 |
@@ -49,7 +49,7 @@ It also contains 6,506 rows with a primary SIC outside the shortlist; secondary 
 qualify an entity. Those cases are permitted by design. Industry fit is the largest single weight,
 not a guarantee that one eligible company outranks another.
 
-![Age distribution of the segment against the scoring window](outputs/segment_age.png)
+![Age distribution of ranked representative legal entities against the lifecycle scoring window](outputs/segment_age.png)
 
 **Top 5 accounts:**
 
@@ -68,9 +68,10 @@ At default weights the app preserves the committed export's scores and pipeline 
 historical ties. New rebuilds and app reweighting break ties in the one-decimal score by company
 number, in ascending order.
 
-Eleven rows in the committed historical ranking have postcodes that do not pass the current UK
-syntax check. They remain ranked in the app but are not shown when an area filter is selected.
-New rebuilds exclude such rows at the segment gate. Syntax checks do not verify that an address exists.
+Seven rows in the committed historical ranking had no recognized postcode area under the previous
+shape check. The positional UK postcode rules reject four more, for eleven in total. All eleven
+remain ranked in the unfiltered app but are excluded by area filters. New rebuilds exclude such rows
+at the segment gate. Syntax checks do not verify that an address exists.
 
 ## Two problems I found in the output
 
@@ -78,30 +79,31 @@ New rebuilds exclude such rows at the segment gate. Syntax checks do not verify 
 health only. Those three say whether a company is the right kind of company, but not whether it is
 big enough to have a budget, so thousands of companies got full marks and the top 25 was
 effectively in alphabetical order. I added commercial substance, which uses the accounts type as a
-measure of size and outstanding mortgage charges as a sign of active development. That cut the tie
+size proxy and outstanding registered charges as a financing proxy. That cut the tie
 from 4,401 companies to 2.
 
 **Several highly ranked legal entities looked related.** `PEARL MK 340`, `PEARL MK 330` and
-`PEARL LUTTERWORTH 4400` share a name stem and registered address. The pipeline uses the first
+`PEARL LUTTERWORTH 4400` illustrate a shared name stem. The pipeline uses the first
 word of the name, registered address line 1 and postcode as a heuristic key; missing fields do not
 produce a match. This can miss related companies or match unrelated ones. It does not establish
 ownership, identify a parent or count active schemes.
 
 Each ranked row represents one legal entity (`CompanyNumber`), selected by score and then company
-number. A rebuild keeps a stable `GroupID` for a matched key, the sorted member company numbers as
+number. Identical scored rows for a company count once; conflicting scored rows stop the rebuild.
+A rebuild keeps a stable `GroupID` for a matched key, the sorted member company numbers as
 a JSON array of strings (`GroupMemberCompanyNumbers`), and `LinkageConfidence` (`heuristic` or
 `not_linked`). `GroupCompanies` is the number of matched legal entities, including the representative.
 The committed snapshot predates these fields: it keeps the representative and count but cannot
 recover the omitted member numbers. Its published order is preserved.
 
-## Mortgage charges count as a good sign
+## Outstanding charges are a financing proxy
 
 A mortgage charge is debt secured against a company's assets. Lenders and credit agencies read a
 high number of charges as a risk, and on a credit report five outstanding charges is bad news.
 
-This project treats outstanding registered charges as a positive financing proxy. A charge may
-secure development finance, but it does not say what is being financed or whether any site is
-active. No outstanding charges does not imply inactivity.
+The score uses only the representative legal entity's outstanding registered charges, not a group
+total. A charge may secure development finance, but it does not say what is being financed or
+whether any site is active. No outstanding charges does not imply inactivity.
 
 The cost of this choice is that an over-leveraged developer close to administration looks the same
 as a busy one. Filing health catches the ones that have stopped filing, but a company can be in
@@ -137,7 +139,7 @@ Keep credit checks as a separate step, for the reason given above.
 
 ## Running it
 
-You need Python 3.11 or later.
+You need Python 3.12 or later.
 
 ```bash
 git clone https://github.com/K-eet/Portfolio_Projects.git
@@ -164,17 +166,19 @@ in the historical CSV). New exports keep full component precision and explicit r
 
 ### Rebuilding the ranking from the register
 
+The committed CSVs are the no-download path. Rebuild the historical ranking only if you have the
+matching Companies House archive or a cached `data/segment.csv` from that snapshot. The configured
+September 2026 archive is no longer available at its public URL (HTTP 404).
+
 ```bash
-python get_data.py     # downloads 493 MB and writes data/segment.csv
-python pipeline.py     # scores and ranks, takes a few seconds
+python get_data.py     # only if you have the matching archive in data/ but no cached segment
+python pipeline.py     # scores and ranks data/segment.csv
 python chart.py        # writes outputs/segment_age.png
-python -m pytest -q    # runs the tests
 ```
 
-`get_data.py` only needs running again if you change the segment definition (the SIC codes or the
-geography). Changing the weights only needs `pipeline.py`. A rebuild requires the matching raw
-snapshot or a cached `data/segment.csv`; the source does not keep every historical snapshot online.
-Rows with missing or future incorporation dates are not scored.
+Run `get_data.py` again if you change the segment definition (the SIC codes or geography).
+A weight-only change needs only `pipeline.py`. Rows with missing or future incorporation dates
+are not scored. Run `python -m pytest -q` without a download.
 
 ## Using it for a different market
 

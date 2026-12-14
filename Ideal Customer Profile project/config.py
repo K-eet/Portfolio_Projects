@@ -67,10 +67,8 @@ AGE_DECAY_END = 20.0
 # ---------------------------------------------------------------------------
 # Filing health
 # ---------------------------------------------------------------------------
-# A disqualifier layer, not a credit assessment. The only question being asked
-# is "would a salesperson waste a morning on this company", and overdue
-# statutory filings are the cheapest available proxy for a company that is
-# dormant, distressed or a shell.
+# Filing punctuality and accounts category can lower a score; neither excludes
+# a company or establishes creditworthiness.
 #
 # Note that this component deliberately ignores mortgage charges, which are
 # handled by commercial_substance below and with the opposite sign. The
