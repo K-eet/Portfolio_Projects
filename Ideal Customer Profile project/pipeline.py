@@ -94,7 +94,7 @@ def rank_accounts(accounts, weights=None):
         accounts["IndustryFit"], accounts["LifecycleFit"],
         accounts["CommercialSubstance"], accounts["FilingHealth"],
         weights=weights,
-    ).round(1)
+    ).map(lambda score: round(float(score), 1))
     ranked = accounts.assign(Score=scores).sort_values(
         ["Score", "CompanyNumber"], ascending=[False, True], ignore_index=True,
     )

@@ -9,6 +9,7 @@ from pathlib import Path
 
 import pandas as pd
 import pytest
+import streamlit as st
 from streamlit.testing.v1 import AppTest
 
 import config
@@ -149,6 +150,25 @@ def test_equal_scores_use_company_number_for_rank_and_group_representative():
         scored = score_segment(source, AS_OF)
         assert scored["CompanyNumber"].tolist() == ["00000001", "00000002"]
         assert collapse_corporate_groups(scored)["CompanyNumber"].tolist() == ["00000001"]
+
+
+def test_rebuild_preserves_python_rounding_at_a_score_midpoint():
+    company = _company("Midpoint Ltd", "00000001", "56101 - Licensed restaurants",
+                       "01/09/2022", category="GROUP", conf_due="01/08/2026")
+    company["SICCode.SicText_2"] = "68100 - Buying and selling of own real estate"
+    company["Mortgages.NumMortOutstanding"] = "0"
+    assert score_segment(pd.DataFrame([company]), AS_OF).iloc[0]["Score"] == 71.3
+
+
+def test_app_labels_the_historical_score_breakdown_as_approximate():
+    st.cache_data.clear()
+    app = AppTest.from_file(str(Path(__file__).with_name("app.py"))).run()
+    app.selectbox[0].set_value("HE4 CREWE 1 GP LIMITED").run()
+
+    assert not app.exception
+    assert app.dataframe[1].value["Approx. points"].sum() == pytest.approx(95.4)
+    assert any("95.5 points in total" in item.value for item in app.caption)
+    assert any("may not add up to the total" in item.value for item in app.caption)
 
 
 # --- Corporate group collapsing --------------------------------------------
