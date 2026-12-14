@@ -163,15 +163,17 @@ WEIGHTS = {
 COMPANIES_HOUSE_BASE_URL = "https://download.companieshouse.gov.uk/"
 COMPANIES_HOUSE_INDEX_URL = f"{COMPANIES_HOUSE_BASE_URL}en_output.html"
 BULK_FILENAME_TEMPLATE = "BasicCompanyDataAsOneFile-{snapshot_date}.zip"
-SNAPSHOT_DATE = "2026-09-01"
-BULK_URL = f"{COMPANIES_HOUSE_BASE_URL}{BULK_FILENAME_TEMPLATE.format(snapshot_date=SNAPSHOT_DATE)}"
 
 RAW_DIR = "data"
 SEGMENT_CSV = "data/segment.csv"
 SEGMENT_META_PATH = "data/segment_meta.json"
 OUTPUT_DIR = "outputs"
+SCORED_OUTPUT_FILENAME = "scored_segment.csv.gz"
+SCORED_CSV = f"{OUTPUT_DIR}/{SCORED_OUTPUT_FILENAME}"
 MANIFEST_PATH = f"{OUTPUT_DIR}/manifest.json"
 TOP_N = 25
+TOP_CSV = f"{OUTPUT_DIR}/top_{TOP_N}.csv"
+CHART_PNG = f"{OUTPUT_DIR}/segment_age.png"
 
 
 def bulk_url_for(snapshot_date):

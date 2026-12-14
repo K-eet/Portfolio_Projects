@@ -19,6 +19,7 @@ import matplotlib.pyplot as plt
 import pandas as pd
 
 import config
+from manifest import atomic_output_path, load_manifest, load_published_generation
 
 # From the dataviz reference palette (light mode). One series, so one hue:
 # categorical slot 1. The plateau band is deliberately neutral — it is
@@ -31,8 +32,11 @@ BAND = "#e8e7e3"
 GRID = "#dedcd6"
 
 
-def build(scored, output_path):
+def build(scored, output_path, snapshot_date=None):
     """Render the age histogram with the scoring plateau shaded behind it."""
+    if snapshot_date is None:
+        meta = load_manifest()
+        snapshot_date = meta.get("snapshot_date") if meta else "latest snapshot"
     fig, ax = plt.subplots(figsize=(9, 5), dpi=160)
     fig.patch.set_facecolor(SURFACE)
     ax.set_facecolor(SURFACE)
@@ -80,22 +84,29 @@ def build(scored, output_path):
     ax.set_xticklabels(["0", "5", "10", "15", "20", "25", "30+"])
 
     ax.text(0, -0.16, "Source: Companies House Free Company Data Product, "
-                      f"{config.SNAPSHOT_DATE}. Companies over 30 years old are "
+                      f"{snapshot_date}. Companies over 30 years old are "
                       "grouped into the final bar.",
             transform=ax.transAxes, fontsize=8, color=INK_SECONDARY)
 
     fig.tight_layout()
-    fig.savefig(output_path, facecolor=SURFACE, bbox_inches="tight")
+    with atomic_output_path(output_path) as tmp_path:
+        fig.savefig(tmp_path, format="png", facecolor=SURFACE, bbox_inches="tight")
     plt.close(fig)
     return output_path
 
 
 def main():
-    scored_path = os.path.join(config.OUTPUT_DIR, "scored_segment.csv")
+    meta, paths = load_published_generation()
+    scored_path = paths["scored_csv"]
     if not os.path.exists(scored_path):
-        raise SystemExit(f"{scored_path} not found — run `python pipeline.py` first.")
+        legacy = os.path.join(config.OUTPUT_DIR, "scored_segment.csv")
+        if os.path.exists(legacy):
+            scored_path = legacy
+        else:
+            raise SystemExit(f"{scored_path} not found — run `python rebuild.py --latest` first.")
     scored = pd.read_csv(scored_path)
-    out = build(scored, os.path.join(config.OUTPUT_DIR, "segment_age.png"))
+    snapshot_date = meta.get("snapshot_date") if meta else None
+    out = build(scored, config.CHART_PNG, snapshot_date=snapshot_date)
     print(f"Wrote {out}")
 
 

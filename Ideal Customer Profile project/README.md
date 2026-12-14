@@ -31,37 +31,44 @@ of 100.
 The weights are set by hand. There is no data on which of these companies have bought software, so
 there is nothing to train a model on. A hand-weighted score also has the advantage that a sales
 team can see why an account ranks where it does and disagree with it.
-## Historical results (September 2026 snapshot)
+## Results (2026-12-13 snapshot baseline)
 
 | | |
 |---|---|
-| Companies scanned | 5,689,367 |
-| Passed the segment filter | 156,107 (2.74%) |
-| Additional legal entities matched by the historical grouping rule | 19,565 |
-| **Accounts ranked** | **136,542** |
-| Distinct scores in the committed CSV | 802 |
+| Companies scanned | 5,696,486 |
+| Passed the segment filter | 157,249 (2.76%) |
+| Additional legal entities matched by the grouping rule | 19,915 |
+| **Accounts ranked** | **137,334** |
+| Distinct scores in the committed CSV | 803 |
 
 The segment filter requires register status `Active`, a London registration postcode, and at least
 one of six relevant SIC codes in any of the four slots. `Active` is not evidence of trading: the
-committed ranking contains 46,099 rows in the `DORMANT` or `NO ACCOUNTS FILED` accounts categories.
-It also contains 6,506 rows with a primary SIC outside the shortlist; secondary SIC codes can
+committed ranking contains 44,686 rows in the `DORMANT` or `NO ACCOUNTS FILED` accounts categories.
+It also contains 6,601 rows with a primary SIC outside the shortlist; secondary SIC codes can
 qualify an entity. Those cases are permitted by design. Industry fit is the largest single weight,
 not a guarantee that one eligible company outranks another.
 
 ![Age distribution of ranked representative legal entities against the lifecycle scoring window](outputs/segment_age.png)
 
-**Top 5 accounts:**
+**Top 5 accounts (2026-12-13 baseline):**
 
 | # | Representative legal entity | Age | Accounts | Outstanding charges | Matched entities | Score |
 |---|---|---|---|---|---|---|
-| 1 | Sibner Group Ltd | 4.3 | GROUP | 3 | 2 | 100.0 |
-| 2 | DSBL HMO Portfolio Limited | 6.2 | GROUP | 4 | 32 | 100.0 |
-| 3 | Kajima Student Housing Limited | 7.4 | FULL | 5 | 16 | 98.4 |
-| 4 | Urban&Civic Corby Limited | 8.9 | FULL | 8 | 42 | 98.4 |
-| 5 | KHK One Limited | 5.9 | FULL | 4 | 4 | 98.4 |
+| 1 | DSBL HMO Portfolio Limited | 6.5 | GROUP | 4 | 32 | 100.0 |
+| 2 | Sibner Group Ltd | 4.5 | GROUP | 3 | 2 | 100.0 |
+| 3 | Pearl Daventry Limited | 8.8 | FULL | 3 | 9 | 98.4 |
+| 4 | Get Living Group (Middlewood Locks) Developments Limited | 8.4 | FULL | 3 | 34 | 98.4 |
+| 5 | Thames Plaza Plc | 8.3 | FULL | 3 | 2 | 98.4 |
 
-The full ranking is in [`outputs/scored_segment.csv`](outputs/) and the top 25 is in
-[`outputs/top_25.csv`](outputs/).
+The active generation is pointed to atomically by [`outputs/manifest.json`](outputs/manifest.json)
+(holding compressed `scored_segment.csv.gz`, `top_25.csv`, and `segment_age.png` under
+`outputs/generations/`, with [`outputs/top_25.csv`](outputs/top_25.csv) and `outputs/segment_age.png`
+mirrored for static readers). Publication is designed for a single-writer monthly job: the three
+latest generations are retained (not leased to readers, so a reader pinned to an older generation
+survives two newer rebuilds but not a third), and the flat mirror files are copied after the pointer
+switch, so an interrupted mirror copy leaves `outputs/top_25.csv` or `outputs/segment_age.png` stale
+until the next run repairs them (`python rebuild.py --validate-only` checks mirror parity before
+committing).
 
 At default weights the app preserves the committed export's scores and pipeline order, including
 historical ties. New rebuilds and app reweighting break ties in the one-decimal score by company
@@ -165,19 +172,21 @@ in the historical CSV). New exports keep full component precision and explicit r
 
 ### Rebuilding the ranking from the register
 
-The committed CSVs are the no-download path. Rebuild the historical ranking only if you have the
-matching Companies House archive or a cached `data/segment.csv` from that snapshot. The configured
-September 2026 archive is no longer available at its public URL (HTTP 404).
+The committed outputs are the no-download path. To rebuild from the live Companies House register
+on a clean clone:
 
 ```bash
-python get_data.py     # only if you have the matching archive in data/ but no cached segment
-python pipeline.py     # scores and ranks data/segment.csv
-python chart.py        # writes outputs/segment_age.png
+python rebuild.py --latest              # discovers the latest ZIP (~493 MB), filters, scores, charts & writes outputs/manifest.json
+python rebuild.py --snapshot 2026-12-13 # rebuilds from a specific snapshot date
+python -m pytest -q                     # runs the tests without a download
 ```
 
-Run `get_data.py` again if you change the segment definition (the SIC codes or geography).
-A weight-only change needs only `pipeline.py`. Rows with missing or future incorporation dates
-are not scored. Run `python -m pytest -q` without a download.
+`rebuild.py --latest --skip-if-unchanged` checks the Companies House index and skips rebuilding when
+the published generation is intact and matches `outputs/manifest.json` (via `HEAD` ETag before
+downloading, or SHA-256 after downloading when no ETag is returned). Rows with missing or future
+incorporation dates are not scored. If you only change the scoring weights in `config.py`, run
+`python pipeline.py` (which publishes a new validated generation and mirrors `outputs/top_25.csv`
+and `outputs/segment_age.png`).
 
 ## Using it for a different market
 
