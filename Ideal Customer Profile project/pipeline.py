@@ -22,6 +22,7 @@ import chart
 import config
 import get_data
 from manifest import atomic_output_path, build_manifest, load_manifest, save_manifest
+import publish
 import scoring
 from get_data import SIC_COLUMNS
 
@@ -221,8 +222,6 @@ def _publish_standalone_generation(
             accounts.head(top_n).to_csv(tmp_top, index=False)
         return full_path, top_path
 
-    import rebuild
-
     source_snapshot = segment_meta.get("snapshot_date") or reference_date.isoformat()
     base_counts = segment_meta.get("counts") or {}
     counts = {
@@ -231,7 +230,7 @@ def _publish_standalone_generation(
         **scoring_counts,
     }
     seg_sha = get_data.sha256_file(segment_csv)
-    generation_id, generation_dir = rebuild._allocate_generation_dir(
+    generation_id, generation_dir = publish.allocate_generation_dir(
         output_dir, source_snapshot, seg_sha
     )
     committed = False
@@ -246,9 +245,9 @@ def _publish_standalone_generation(
         chart.build(accounts, chart_path, snapshot_date=source_snapshot)
 
         artifacts = {
-            "scored_csv": rebuild._artifact_record(full_path, output_dir),
-            "top_csv": rebuild._artifact_record(top_path, output_dir),
-            "chart_png": rebuild._artifact_record(chart_path, output_dir),
+            "scored_csv": publish.artifact_record(full_path, output_dir),
+            "top_csv": publish.artifact_record(top_path, output_dir),
+            "chart_png": publish.artifact_record(chart_path, output_dir),
         }
         updated = build_manifest(
             snapshot_date=source_snapshot,
@@ -262,7 +261,7 @@ def _publish_standalone_generation(
             generation=generation_id,
             artifacts=artifacts,
         )
-        rebuild.validate_generation(updated, output_dir=output_dir)
+        publish.validate_generation(updated, output_dir=output_dir, top_n=top_n)
         save_manifest(updated, os.path.join(generation_dir, os.path.basename(manifest_path)))
         save_manifest(updated, manifest_path)
         committed = True
@@ -270,8 +269,8 @@ def _publish_standalone_generation(
         if not committed:
             shutil.rmtree(generation_dir, ignore_errors=True)
 
-    rebuild._mirror_convenience_artifacts(top_path, chart_path, output_dir)
-    rebuild._prune_old_generations(
+    publish.mirror_convenience_artifacts(top_path, chart_path, output_dir, top_n=top_n)
+    publish.prune_old_generations(
         output_dir,
         active_generation=generation_id,
         manifest_path=manifest_path,

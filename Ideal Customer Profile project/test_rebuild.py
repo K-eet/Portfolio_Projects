@@ -829,3 +829,58 @@ def test_rebuild_accounts_for_nonzero_exact_duplicates_dropped(tmp_path):
     bad["counts"] = {**pub["counts"], "exact_duplicates_dropped": 0}
     with pytest.raises(ValueError, match="Count mismatch"):
         rebuild.validate_generation(bad, output_dir=str(out_dir))
+
+
+def test_standalone_pipeline_respects_custom_top_n(tmp_path):
+    session = _FakeSession(_build_multi_account_zip_bytes(3), etag='"etag-top1"')
+    kwargs = _rebuild_kwargs(tmp_path, session)
+    rebuild.rebuild(snapshot_date="2026-12-13", **kwargs)
+
+    pipeline.run(
+        segment_csv=kwargs["segment_csv"],
+        output_dir=kwargs["output_dir"],
+        top_n=1,
+        meta_path=kwargs["segment_meta_path"],
+        manifest_path=kwargs["manifest_path"],
+        publish_manifest=True,
+    )
+    pub = manifest.load_manifest(kwargs["manifest_path"])
+    assert pub["artifacts"]["top_csv"]["path"].endswith("/top_1.csv")
+    flat_top = os.path.join(kwargs["output_dir"], "top_1.csv")
+    assert os.path.isfile(flat_top)
+    assert len(pd.read_csv(flat_top)) == 1
+    rebuild.validate_generation(pub, output_dir=kwargs["output_dir"], check_mirrors=True)
+
+
+def test_validate_generation_rejects_member_id_repeated_across_groups(tmp_path):
+    rows = [
+        _make_row("ALPHA DEV LTD", "71000001", postcode="W1S 1BJ"),
+        _make_row("ALPHA DEV SPV LTD", "71000002", postcode="W1S 1BJ"),
+        _make_row("BETA DEV LTD", "71000003", postcode="SW6 5BP"),
+        _make_row("BETA DEV SPV LTD", "71000004", postcode="SW6 5BP"),
+    ]
+    session = _FakeSession(_zip_from_rows(rows), etag='"etag-cross-dup"')
+    kwargs = _rebuild_kwargs(tmp_path, session)
+    out_dir = tmp_path / "outputs"
+
+    res = rebuild.rebuild(snapshot_date="2026-12-13", **kwargs)
+    pub = dict(res["manifest"])
+    scored_path = out_dir / pub["artifacts"]["scored_csv"]["path"]
+    top_path = out_dir / pub["artifacts"]["top_csv"]["path"]
+
+    # Put a shared member ID ("71000002") into BOTH groups while keeping each row's
+    # own list unique, length 2, and containing its own representative.
+    df = pd.read_csv(scored_path, dtype=str)
+    rep0 = df.loc[0, "CompanyNumber"]
+    rep1 = df.loc[1, "CompanyNumber"]
+    shared = "71000002" if "71000002" not in (rep0, rep1) else "71000004"
+    df.loc[0, "GroupMemberCompanyNumbers"] = json.dumps([rep0, shared])
+    df.loc[1, "GroupMemberCompanyNumbers"] = json.dumps([rep1, shared])
+    df.to_csv(scored_path, index=False, compression="gzip")
+    df.to_csv(top_path, index=False)
+
+    with pytest.raises(ValueError, match="Duplicate member company number"):
+        rebuild.validate_generation(
+            _rehash_tampered_csvs(pub, out_dir, scored_path, top_path),
+            output_dir=str(out_dir),
+        )
