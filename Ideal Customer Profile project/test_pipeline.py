@@ -149,6 +149,7 @@ def test_equal_scores_use_company_number_for_rank_and_group_representative():
     for source in (segment, segment.iloc[::-1]):
         scored = score_segment(source, AS_OF)
         assert scored["CompanyNumber"].tolist() == ["00000001", "00000002"]
+        assert scored["Rank"].tolist() == [1, 2]
         assert collapse_corporate_groups(scored)["CompanyNumber"].tolist() == ["00000001"]
 
 

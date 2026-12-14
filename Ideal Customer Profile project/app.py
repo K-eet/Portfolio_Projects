@@ -168,6 +168,8 @@ c3.metric(f"New to the top {top_n} under your weights", new_entries,
 # The call list
 # ---------------------------------------------------------------------------
 st.subheader(f"Call order — top {len(shortlist)}")
+st.caption("Default weights keep the export's published order. The committed export predates "
+           "the company-number tie-break used on rebuilds and when weights change.")
 table = shortlist.assign(
     Link=shortlist["CompanyNumber"].map(COMPANY_URL.format),
     Activity=shortlist["SIC"].str.replace(r"^\d+\s*-\s*", "", regex=True),
