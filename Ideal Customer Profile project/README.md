@@ -154,10 +154,8 @@ streamlit run app.py
 ```
 
 This opens at `http://localhost:8501`. It reads the ranked list already committed in `outputs/`,
-so there is nothing to download first. Default weights show the exported scores and ranks unchanged.
-Custom weights use the exported component values (rounded in the historical CSV) and break score
-ties by company number. New exports keep full component precision and explicit ranks. In the app
-you can:
+so there is nothing to download first. Custom weights use the exported component values (rounded
+in the historical CSV). New exports keep full component precision and explicit ranks. In the app you can:
 
 - move the four weights and watch the call list re-order, with each account's change in rank
   against the default weights
