@@ -39,7 +39,7 @@ team can see why an account ranks where it does and disagree with it.
 | Passed the segment filter | 157,249 (2.76%) |
 | Additional legal entities matched by the grouping rule | 19,915 |
 | **Accounts ranked** | **137,334** |
-| Distinct scores in the committed CSV | 803 |
+| Distinct scores | 803 |
 
 The segment filter requires register status `Active`, a London registration postcode, and at least
 one of six relevant SIC codes in any of the four slots. `Active` is not evidence of trading: the
@@ -61,8 +61,9 @@ not a guarantee that one eligible company outranks another.
 | 5 | Thames Plaza Plc | 8.3 | FULL | 3 | 2 | 98.4 |
 
 The active generation is pointed to atomically by [`outputs/manifest.json`](outputs/manifest.json)
-(holding compressed `scored_segment.csv.gz`, `top_25.csv`, and `segment_age.png` under
-`outputs/generations/`, with [`outputs/top_25.csv`](outputs/top_25.csv) and `outputs/segment_age.png`
+(recording source archive, computed SHA-256 fingerprint, row counts, refresh timestamp, and artifact
+paths under `outputs/generations/`, holding compressed `scored_segment.csv.gz`, `top_25.csv`, and
+`segment_age.png`, with [`outputs/top_25.csv`](outputs/top_25.csv) and `outputs/segment_age.png`
 mirrored for static readers). Publication is designed for a single-writer monthly job: the three
 latest generations are retained (not leased to readers, so a reader pinned to an older generation
 survives two newer rebuilds but not a third), and the flat mirror files are copied after the pointer
@@ -70,14 +71,10 @@ switch, so an interrupted mirror copy leaves `outputs/top_25.csv` or `outputs/se
 until the next run repairs them (`python rebuild.py --validate-only` checks mirror parity before
 committing).
 
-At default weights the app preserves the committed export's scores and pipeline order, including
-historical ties. New rebuilds and app reweighting break ties in the one-decimal score by company
-number, in ascending order.
-
-Seven rows in the committed historical ranking had no recognized postcode area under the previous
-shape check. The positional UK postcode rules reject four more, for eleven in total. All eleven
-remain ranked in the unfiltered app but are excluded by area filters. New rebuilds exclude such rows
-at the segment gate. Syntax checks do not verify that an address exists.
+At default weights the app preserves the committed export's scores and pipeline order. Ties in the
+one-decimal score are broken by company number, in ascending order. Postcode syntax checks enforce
+positional UK postcode rules at the segment gate, though syntax checks do not verify that an
+address exists.
 
 ## Two problems I found in the output
 
@@ -91,16 +88,15 @@ from 4,401 companies to 2.
 **Several highly ranked legal entities looked related.** `PEARL MK 340`, `PEARL MK 330` and
 `PEARL LUTTERWORTH 4400` illustrate a shared name stem. The pipeline uses the first
 word of the name, registered address line 1 and postcode as a heuristic key; missing fields do not
-produce a match. This can miss related companies or match unrelated ones. It does not establish
-ownership, identify a parent or count active schemes.
+produce a match. This folded 19,915 additional legal entities into groups, though it can still miss
+related companies or match unrelated ones — it does not establish ownership, identify a parent or
+count active schemes.
 
 Each ranked row represents one legal entity (`CompanyNumber`), selected by score and then company
 number. Identical scored rows for a company count once; conflicting scored rows stop the rebuild.
-A rebuild keeps a stable `GroupID` for a matched key, the sorted member company numbers as
+Each rebuild keeps a stable `GroupID` for a matched key, the sorted member company numbers as
 a JSON array of strings (`GroupMemberCompanyNumbers`), and `LinkageConfidence` (`heuristic` or
 `not_linked`). `GroupCompanies` is the number of matched legal entities, including the representative.
-The committed snapshot predates these fields: it keeps the representative and count but cannot
-recover the omitted member numbers. Its published order is preserved.
 
 ## Outstanding charges are a financing proxy
 
@@ -137,11 +133,13 @@ Keep credit checks as a separate step, for the reason given above.
 | [`4. outbound_emails.ipynb`](4.%20outbound_emails.ipynb) | The three emails and how each one was written |
 | `config.py` | Every targeting decision: SIC codes, postcodes, age boundaries and weights |
 | `scoring.py` | The four components as plain functions |
-| `get_data.py` | Downloads the register and filters it to the segment |
+| `manifest.py` | Versioned artifact metadata (`outputs/manifest.json`) and atomic file publishing |
+| `get_data.py` | Discovers and downloads the register snapshot and filters it to the segment |
 | `pipeline.py` | Scores, merges groups and ranks |
 | `chart.py` | Draws the age distribution chart |
+| `rebuild.py` | One-command end-to-end rebuild (`--latest` or `--snapshot YYYY-MM-DD`) |
 | `app.py` | The interactive ranking |
-| `test_scoring.py` · `test_pipeline.py` | Tests for scoring, selection, linkage and app/pipeline parity |
+| `test_*.py` | Unit tests covering scoring, selection, linkage, ingest, rebuild, and app parity |
 
 ## Running it
 
@@ -181,11 +179,31 @@ python rebuild.py --snapshot 2026-12-13 # rebuilds from a specific snapshot date
 python -m pytest -q                     # runs the tests without a download
 ```
 
-`rebuild.py --latest --skip-if-unchanged` checks the Companies House index and skips rebuilding when
-the published generation is intact and matches `outputs/manifest.json` (via `HEAD` ETag before
-downloading, or SHA-256 after downloading when no ETag is returned). Rows with missing or future
-incorporation dates are not scored. If you only change the scoring weights in `config.py`, run
-`python pipeline.py` (which publishes a new validated generation and mirrors `outputs/top_25.csv`
+`rebuild.py --latest --skip-if-unchanged` checks the Companies House index and avoids rebuilding
+when the published generation is intact and matches `outputs/manifest.json`: a matching `HEAD`
+ETag skips before downloading, while the SHA-256 fallback compares after downloading on a clean
+runner when no ETag is returned. Rows with missing or future incorporation dates are not scored.
+The scheduled GitHub Actions workflow (`.github/workflows/icp-refresh.yml`) runs twice a month
+(at 06:23 UTC on the 2nd and 15th), validates the refreshed artifacts and volume against the
+baseline manifest, runs the test suite, and opens a human-reviewed refresh PR against the default
+branch. GitHub auto-disables scheduled workflows after 60 days of repository inactivity on public
+repos; re-enable in the Actions tab or trigger manually via `workflow_dispatch` (which always runs
+against the default branch). PRs opened with the default `GITHUB_TOKEN` get `pull_request` CI runs
+that wait for maintainer approval via **Approve workflows to run** (triggering `ICP Project CI` via
+`workflow_dispatch` on the refresh branch is a separate manual check, not PR-check approval and not
+proof that the required `pull_request` check passed; the refresh workflow also runs
+`rebuild.py --validate-only --previous-manifest` and `pytest` before opening the PR). To run
+`ICP Project CI` automatically on refresh PRs without maintainer approval, add a `REFRESH_PR_TOKEN`
+repository secret containing a fine-grained PAT with `Contents: Read and write` and `Pull requests:
+Read and write` on this repo (a GitHub App installation token expires after an hour, so using a
+GitHub App would require minting a short-lived token at run time instead of a static secret);
+without a custom token, enable *Allow GitHub Actions to create and approve pull requests* under
+*Settings → Actions → General*. Note: an end-to-end manual `workflow_dispatch` run on GitHub to
+prove the refresh branch, PR, and `ICP Project CI` check appear has not yet been executed and
+remains to be verified by the maintainer once merged.
+
+If you only change the scoring weights in `config.py`, you do not need to re-download the register:
+run `python pipeline.py` (which publishes a new validated generation and mirrors `outputs/top_25.csv`
 and `outputs/segment_age.png`).
 
 ## Using it for a different market
@@ -215,5 +233,5 @@ priority order. They would not be acceptable if the score were used to qualify c
 The project code is licensed under the [MIT License](LICENSE).
 
 **Data:** [Companies House Free Company Data Product](https://download.companieshouse.gov.uk/en_output.html),
-snapshot `2026-09-01`. It is public and needs no API key. Contains public sector information
-licensed under the Open Government Licence v3.0.
+snapshot `2026-12-13` (recorded in [`outputs/manifest.json`](outputs/manifest.json)). It is public
+and needs no API key. Contains public sector information licensed under the Open Government Licence v3.0.
