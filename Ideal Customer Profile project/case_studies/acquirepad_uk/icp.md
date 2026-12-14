@@ -17,15 +17,15 @@ total = sum( weight[d] * score[d] / 3 )   for the six dimensions
 A fact that cannot be verified from a public source scores 0 and is marked "unverified". So a low score
 can mean "weak fit" or "no public evidence". The sources column shows which one applies.
 
-The rubric uses the 12 months up to the supplied research snapshot (19 October 2026) as its
-main activity window. Deal flow can score 1 for earlier regular UK deal activity as specified below.
-
-**Freshness rule.** Apart from that deal-flow exception, score deal flow and triggers within the
-12-month window. Slower facts
-(segment, size, operating breadth, warm path, first moves and systems) need a source from the last three
-years, so dated on or after 19 October 2023, or a live company or vendor page that describes the firm as it
-is now. Anything older counts only if a fresh source backs it up. Otherwise the score drops to what current
-evidence supports. This is a research guideline; the scorer does not check source dates or content.
+**Freshness rule.** Use the most recent 12 months ending on the date in
+[`snapshot.json`](data/snapshot.json) for deal flow and triggers. The prior deal-flow window
+is the 12 months immediately before that, within the 24-month lookback. Slower facts
+(segment, size, operating breadth, warm path, first moves and systems) need a source from the
+last three years or a live company or vendor description. The exact dates appear in
+[sources.md](sources.md). [The activity log](data/activity_evidence.csv) records source dates
+where known (otherwise the documented transaction date), locations and the basis for the reviewed
+scores. The scorer checks that logged evidence is not newer than the snapshot but does not read
+the cited pages or infer which scores they justify.
 
 The weights live in one place, `WEIGHTS` in `score.py`. Change them there and re-run `python score.py`.
 
@@ -54,10 +54,12 @@ The weights live in one place, `WEIGHTS` in `score.py`. Change them there and re
 - 0: Largest global managers (for example Blackstone, Brookfield) or unverified. A zero size
   score does not automatically exclude a candidate from the ranked output.
 
-**3. Deal flow**
-- 3: Three or more UK acquisitions or disposals in the last 12 months, with sources.
-- 2: Two in the last 12 months.
-- 1: One in the last 12 months, or regular UK deals in the prior two years.
+**3. Deal flow.** Count distinct completed or contractually agreed UK property acquisitions
+or disposals, not the number of assets in a single portfolio transaction or reports about the
+same deal. A merger of existing funds is not itself a property acquisition or disposal.
+- 3: Three or more qualifying UK transactions in the recent window.
+- 2: Two in the recent window.
+- 1: One in the recent window, or at least two distinct UK transactions in the prior window.
 - 0: None found, or unverified.
 
 **4. Operating breadth** (how many of Acquirepad's functions the firm runs in-house)
@@ -70,7 +72,13 @@ The weights live in one place, `WEIGHTS` in `score.py`. Change them there and re
 - **Event, 0 to 2.**
   - 2: New UK fund, mandate or platform with capital committed, a new head of UK or UK office, first UK deals for a pan-European strategy, or a change of owner that brings new capital.
   - 1: A senior UK hire outside acquisitions, or an announced strategy or capital raise without a close.
-- **Active capital, +1.** A UK acquisition, or a fund close with a confirmed UK allocation, in the last 12 months. Deals outside the UK do not count.
+    Withdrawn proposals do not qualify.
+- **Active capital, +1.** A completed UK acquisition or a fund close with a confirmed UK allocation.
+  Disposals and non-UK deals do not count. A completed purchase deliberately counts for both deal
+  flow (transaction activity) and active capital (deployment). A separate event point or warm-path
+  score needs its own qualifying fact, even when reported in the same source. For example,
+  NewRiver's purchase of The Springs supports deal flow and active capital; the formation of
+  the new capital partnership supports its event score.
 - **Data, digital or innovation hire, +1.** A named hire into one of those roles in the last 12 months.
 
 **6. Warm path**
@@ -82,8 +90,9 @@ The weights live in one place, `WEIGHTS` in `score.py`. Change them there and re
 ## Unscored columns
 
 - **why_fit:** the analyst's fit assessment.
-- **trigger:** the recorded research note for the trigger, or a note that none was found.
-- **first_move:** an illustrative entry point, question, or possible intro route. It does not
+- **trigger:** the recorded research note, or “No qualifying trigger found” (which does not imply
+  there were no transactions).
+- **first_move:** an illustrative entry point, question, or possible intro route where recorded. It does not
   establish that an intro is available, a contact is current, or the firm has the suggested need.
 - **systems:** property tools recorded in the research.
 

@@ -5,13 +5,12 @@ Render the one-page target account list from outputs/ranked.csv.
 Run score.py first. Plain by design: black on white, one table, readable when
 printed, and it must stay on a single A4 page. The script fails if it does not.
 
-Usage:  python make_pdf.py --research-date YYYY-MM-DD
+Usage:  python make_pdf.py
 """
 
 import argparse
 import csv
 import os
-from datetime import date
 from xml.sax.saxutils import escape
 
 from reportlab.lib import colors
@@ -21,7 +20,7 @@ from reportlab.lib.styles import ParagraphStyle
 from reportlab.lib.units import mm
 from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
 
-from score import PAGE_TOP_N as TOP_N, RANKED_CSV, WEIGHTS
+from score import PAGE_TOP_N as TOP_N, RANKED_CSV, WEIGHTS, read_snapshot_date
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 PDF_PATH = os.path.join(HERE, "outputs", "acquirepad_uk_targets.pdf")
@@ -83,11 +82,6 @@ def styles():
     }
 
 
-def short_trigger(text):
-    """The CSV records 'None found ... (unverified)' in full. On the page, say it briefly."""
-    return "None found (unverified)" if text.startswith("None") else text
-
-
 def check_cut(rows, top_n):
     """Refuse a cut that separates two firms with the same total."""
     if len(rows) > top_n and rows[top_n - 1]["total_score"] == rows[top_n]["total_score"]:
@@ -102,7 +96,7 @@ def build_table(rows, st):
             Paragraph(row["rank"], st["cell"]),
             Paragraph(escape(row["firm"]), st["firm"]),
             Paragraph(escape(row["why_fit"]), st["cell"]),
-            Paragraph(escape(short_trigger(row["trigger"])), st["cell"]),
+            Paragraph(escape(row["trigger"]), st["cell"]),
             Paragraph(escape(row["first_move"]), st["cell"]),
         ])
 
@@ -125,15 +119,15 @@ def build_table(rows, st):
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--research-date", required=True, type=date.fromisoformat,
-                        help="Research snapshot date (YYYY-MM-DD).")
-    args = parser.parse_args(argv)
+    argparse.ArgumentParser(description=__doc__).parse_args(argv)
 
     if not os.path.exists(RANKED_CSV):
         raise SystemExit(f"{RANKED_CSV} not found. Run `python score.py` first.")
     with open(RANKED_CSV, newline="", encoding="utf-8") as fh:
         ranked = list(csv.DictReader(fh))
+    snapshot_date = read_snapshot_date()
+    if any(row.get("research_date") != snapshot_date.isoformat() for row in ranked):
+        raise SystemExit("Ranked CSV does not match the research snapshot. Run `python score.py` first.")
     check_cut(ranked, TOP_N)
     rows = ranked[:TOP_N]
 
@@ -143,7 +137,7 @@ def main(argv=None):
     def footer(canvas, doc):
         pages.append(doc.page)
         canvas.saveState()
-        p = Paragraph(footer_text(args.research_date), st["footer"])
+        p = Paragraph(footer_text(snapshot_date), st["footer"])
         _, h = p.wrap(A4[0] - 2 * MARGIN, MARGIN)
         p.drawOn(canvas, MARGIN, MARGIN - h - 1 * mm)
         canvas.restoreState()

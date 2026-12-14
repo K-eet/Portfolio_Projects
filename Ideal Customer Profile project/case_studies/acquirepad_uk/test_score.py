@@ -45,6 +45,9 @@ def test_a_score_above_zero_without_a_url_is_rejected():
 @pytest.mark.parametrize("url", [
     "httpbogus", "http:/missing-host", "https://", "ftp://example.com",
     "http://[invalid", "https://has space.example", "https://user@",
+    "https://example.com:notaport/report", "https://example.com:65536/path",
+    "https://.", "https://example..com", "https://-example.com", "https://example.123",
+    "https://localhost", "https://example.com:/path",
 ])
 def test_invalid_links_cannot_back_scores_or_text(url):
     row = make_row(deal_flow=2, sources=f"deal_flow: {url} | first_move: {url} | systems: {url}")
@@ -106,3 +109,7 @@ def test_sources_page_omits_malformed_links_but_keeps_valid_citations():
     md = score.sources_markdown(score.rank([row]))
     assert "httpbogus" not in md
     assert "[example.com](http://example.com/path)" in md
+
+
+def test_valid_dns_hostname_and_port_are_accepted():
+    assert score.is_source_url("https://Sub.Example.com:8443/path")

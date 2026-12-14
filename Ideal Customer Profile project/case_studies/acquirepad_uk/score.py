@@ -10,16 +10,23 @@ Usage:  python score.py
 """
 
 import csv
+import json
 import os
+import re
+from datetime import date
 from urllib.parse import urlparse
+
+from dateutil.relativedelta import relativedelta
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 TARGETS_CSV = os.path.join(HERE, "data", "uk_targets.csv")
+SNAPSHOT_JSON = os.path.join(HERE, "data", "snapshot.json")
+ACTIVITY_CSV = os.path.join(HERE, "data", "activity_evidence.csv")
 RANKED_CSV = os.path.join(HERE, "outputs", "ranked.csv")
 SOURCES_MD = os.path.join(HERE, "sources.md")
 
-# How many firms the one-page PDF shows. make_pdf.py reads it from here.
-PAGE_TOP_N = 15
+# Includes both firms tied at the current cutoff.
+PAGE_TOP_N = 16
 
 # Weights sum to 100, so a firm scoring 3 on every dimension totals 100.
 # The reasoning for each is in icp.md.
@@ -44,6 +51,31 @@ TRIGGER_PARTS = {
 
 # Unscored columns: the first move for each firm and its known property systems.
 TEXT_FACTS = ["first_move", "systems"]
+HOST_LABEL = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?")
+HOST_TLD = re.compile(r"[a-z]{2,63}|xn--[a-z0-9-]+")
+
+
+def read_snapshot_date():
+    with open(SNAPSHOT_JSON, encoding="utf-8") as stream:
+        snapshot_date = date.fromisoformat(json.load(stream)["research_date"])
+    with open(ACTIVITY_CSV, newline="", encoding="utf-8") as stream:
+        for evidence in csv.DictReader(stream):
+            if date.fromisoformat(evidence["evidence_date"]) > snapshot_date:
+                raise SystemExit(
+                    f"{evidence['firm']} evidence dated {evidence['evidence_date']} "
+                    f"is newer than the research snapshot {snapshot_date}."
+                )
+    return snapshot_date
+
+
+def evidence_windows(snapshot_date):
+    recent_start = snapshot_date - relativedelta(years=1) + relativedelta(days=1)
+    prior_start = snapshot_date - relativedelta(years=2) + relativedelta(days=1)
+    return (
+        f"Recent activity: {recent_start} to {snapshot_date}. "
+        f"Prior deal-flow window: {prior_start} to {recent_start - relativedelta(days=1)}. "
+        f"Slower facts: dated on or after {snapshot_date - relativedelta(years=3)}, or live descriptions."
+    )
 
 
 def weighted_total(scores, weights=WEIGHTS):
@@ -74,9 +106,19 @@ def is_source_url(url):
         return False
     try:
         parsed = urlparse(url)
-        return parsed.scheme in {"http", "https"} and bool(parsed.netloc and parsed.hostname)
+        if parsed.scheme not in {"http", "https"} or not parsed.hostname or "@" in parsed.netloc:
+            return False
+        if ":" in parsed.netloc and parsed.port is None:
+            return False
+        hostname = parsed.hostname.removesuffix(".").encode("idna").decode("ascii").lower()
     except ValueError:
         return False
+    labels = hostname.split(".")
+    return (
+        len(hostname) <= 253 and len(labels) >= 2
+        and all(HOST_LABEL.fullmatch(label) for label in labels)
+        and bool(HOST_TLD.fullmatch(labels[-1]))
+    )
 
 
 def parse_sources(text):
@@ -139,6 +181,7 @@ SOURCE_LABELS = {
     "warm_path": "Warm path",
     "first_move": "First move",
     "systems": "Systems",
+    "activity_context": "Context (not scored)",
 }
 
 
@@ -148,7 +191,7 @@ def link_label(url):
     return host[4:] if host.startswith("www.") else host
 
 
-def sources_markdown(ranked):
+def sources_markdown(ranked, snapshot_date=None):
     """Render every firm's evidence as a readable page, in rank order.
 
     Generated from the CSV on every run, so it cannot drift from the scores.
@@ -167,6 +210,13 @@ def sources_markdown(ranked):
         "of a firm's needs, contacts available to the author, or outreach results.",
         "",
     ]
+    if snapshot_date is not None:
+        lines += [
+            evidence_windows(snapshot_date),
+            "",
+            "See the [activity evidence log](data/activity_evidence.csv) for dated transaction and trigger notes.",
+            "",
+        ]
     for i, row in enumerate(ranked, start=1):
         if i == PAGE_TOP_N + 1:
             lines += ["---", "", "## Not on the page", ""]
@@ -180,13 +230,15 @@ def sources_markdown(ranked):
             lines.append(f"- **Systems:** {row['systems']}")
         lines += ["", "| Evidence | Score | Sources |", "|---|---|---|"]
         for tag, label in SOURCE_LABELS.items():
-            if tag in ("first_move", "systems"):
+            urls = sources.get(tag, [])
+            if tag == "activity_context":
+                score = "text" if urls else ""
+            elif tag in TEXT_FACTS:
                 score = "text" if row.get(tag) else ""
             elif tag in scores:
                 score = row[scores[tag]]
             else:
                 score = row[f"score_{tag}"]
-            urls = sources.get(tag, [])
             if not score:
                 continue
             links = ", ".join(f"[{link_label(u)}]({u})" for u in urls) or "unverified"
@@ -197,6 +249,7 @@ def sources_markdown(ranked):
 
 def main():
     assert sum(WEIGHTS.values()) == 100, "weights must sum to 100"
+    snapshot_date = read_snapshot_date()
 
     with open(TARGETS_CSV, newline="", encoding="utf-8") as fh:
         reader = csv.DictReader(fh)
@@ -220,13 +273,13 @@ def main():
 
     os.makedirs(os.path.dirname(RANKED_CSV), exist_ok=True)
     with open(RANKED_CSV, "w", newline="", encoding="utf-8") as fh:
-        writer = csv.DictWriter(fh, fieldnames=["rank"] + fields)
+        writer = csv.DictWriter(fh, fieldnames=["rank", "research_date"] + fields)
         writer.writeheader()
         for i, row in enumerate(ranked, start=1):
-            writer.writerow({"rank": i, **row})
+            writer.writerow({"rank": i, "research_date": snapshot_date.isoformat(), **row})
 
     with open(SOURCES_MD, "w", encoding="utf-8") as fh:
-        fh.write(sources_markdown(ranked))
+        fh.write(sources_markdown(ranked, snapshot_date))
 
     print(f"Ranked {len(ranked)} firms -> {RANKED_CSV}")
     print(f"Sources page -> {SOURCES_MD}\n")
