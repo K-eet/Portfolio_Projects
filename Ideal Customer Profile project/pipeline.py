@@ -294,7 +294,38 @@ def _publish_standalone_generation(
         if os.path.abspath(src) != os.path.abspath(dst):
             with atomic_output_path(dst) as tmp_dst:
                 shutil.copyfile(src, tmp_dst)
+
+    _prune_standalone_generations(
+        output_dir,
+        active_generation=generation_id,
+        manifest_path=manifest_path,
+    )
     return full_path, top_path
+
+
+def _prune_standalone_generations(output_dir, *, active_generation, manifest_path, keep=3):
+    generations_root = os.path.join(output_dir, "generations")
+    if not os.path.isdir(generations_root):
+        return
+    keep_set = {active_generation}
+    live = load_manifest(manifest_path)
+    if live and live.get("generation"):
+        keep_set.add(live["generation"])
+    entries = [
+        name for name in os.listdir(generations_root)
+        if os.path.isdir(os.path.join(generations_root, name))
+    ]
+    entries.sort(
+        key=lambda name: (os.path.getmtime(os.path.join(generations_root, name)), name),
+        reverse=True,
+    )
+    for name in entries:
+        if len(keep_set) >= keep:
+            break
+        keep_set.add(name)
+    for name in entries:
+        if name not in keep_set:
+            shutil.rmtree(os.path.join(generations_root, name), ignore_errors=True)
 
 
 def run(

@@ -609,18 +609,22 @@ def test_standalone_pipeline_publishes_validated_generation_and_rejects_missing_
     kwargs = _rebuild_kwargs(tmp_path, session)
     rebuild.rebuild(snapshot_date="2026-12-13", **kwargs)
 
-    # Standalone pipeline.run() must preserve a validated generation pointer and synced mirrors.
-    pipeline.run(
-        segment_csv=kwargs["segment_csv"],
-        output_dir=kwargs["output_dir"],
-        meta_path=kwargs["segment_meta_path"],
-        manifest_path=kwargs["manifest_path"],
-        publish_manifest=True,
-    )
+    # Standalone pipeline.run() must preserve a validated generation pointer, synced mirrors,
+    # and the 3-generation retention bound across repeated weight-tuning reruns.
+    for _ in range(4):
+        pipeline.run(
+            segment_csv=kwargs["segment_csv"],
+            output_dir=kwargs["output_dir"],
+            meta_path=kwargs["segment_meta_path"],
+            manifest_path=kwargs["manifest_path"],
+            publish_manifest=True,
+        )
     pub = manifest.load_manifest(kwargs["manifest_path"])
     assert pub.get("generation")
     assert set((pub.get("artifacts") or {}).keys()) == {"scored_csv", "top_csv", "chart_png"}
     rebuild.validate_generation(pub, output_dir=kwargs["output_dir"], check_mirrors=True)
+    gen_dirs = os.listdir(os.path.join(kwargs["output_dir"], "generations"))
+    assert len(gen_dirs) == rebuild.RETAINED_GENERATIONS
 
     # Missing segment_meta.json must refuse to borrow the newer manifest date implicitly.
     os.unlink(kwargs["segment_meta_path"])
