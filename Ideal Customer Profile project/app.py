@@ -41,7 +41,8 @@ COMPANY_URL = "https://find-and-update.company-information.service.gov.uk/compan
 
 
 @st.cache_data
-def load_accounts(path):
+def load_accounts(path, modified_ns):
+    """Cache a CSV version by path and modification time."""
     accounts = pd.read_csv(path, dtype={"CompanyNumber": str}, float_precision="round_trip")
     # "SW6 5BP" -> "SW": the postcode area, which is how config defines London.
     accounts["PostcodeArea"] = (
@@ -73,7 +74,7 @@ def talking_points(row):
 
 st.set_page_config(page_title="Who should we call first?", page_icon="🎯", layout="wide")
 
-accounts = load_accounts(SCORED_CSV)
+accounts = load_accounts(SCORED_CSV, os.stat(SCORED_CSV).st_mtime_ns)
 
 vendor = config.VENDOR_PROFILE[0].lower() + config.VENDOR_PROFILE[1:]
 st.title("Who should we call first?")

@@ -5,6 +5,7 @@ on a small hand-built segment where the right answer is arguable in words.
 """
 
 import json
+import os
 from datetime import date
 from pathlib import Path
 
@@ -295,3 +296,27 @@ def test_app_describes_groups_and_charges_without_inferring_sites(tmp_path, monk
     assert any("not common ownership" in item.value for item in app.markdown)
     assert any("do not identify active sites" in item.value for item in app.markdown)
     assert any("00000001" in item.value and "00000002" in item.value for item in app.caption)
+
+
+def test_app_loads_rebuilt_linkage_when_the_export_path_stays_the_same(tmp_path, monkeypatch):
+    segment = pd.DataFrame([
+        _company("PEARL A", "00000001", DEVELOPER, "01/03/2020"),
+        _company("PEARL B", "00000002", DEVELOPER, "01/03/2020"),
+    ])
+    rebuilt = collapse_corporate_groups(score_segment(segment, AS_OF))
+    path = tmp_path / "scored_segment.csv"
+    rebuilt.drop(columns=["GroupID", "GroupMemberCompanyNumbers", "LinkageConfidence"]).to_csv(path, index=False)
+    initial = path.stat()
+    monkeypatch.setattr(config, "OUTPUT_DIR", str(tmp_path))
+    app_path = str(Path(__file__).with_name("app.py"))
+
+    historical = AppTest.from_file(app_path).run()
+    assert not historical.exception
+    assert any("did not retain" in item.value for item in historical.caption)
+
+    rebuilt.to_csv(path, index=False)
+    os.utime(path, ns=(initial.st_atime_ns, initial.st_mtime_ns + 1_000_000_000))
+    current = AppTest.from_file(app_path).run()
+    assert not current.exception
+    assert any('["00000001", "00000002"]' in item.value for item in current.caption)
+    assert not any("did not retain" in item.value for item in current.caption)
