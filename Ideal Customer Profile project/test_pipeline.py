@@ -5,12 +5,15 @@ on a small hand-built segment where the right answer is arguable in words.
 """
 
 from datetime import date
+from pathlib import Path
 
 import pandas as pd
 import pytest
+from streamlit.testing.v1 import AppTest
 
+import config
 from pipeline import (parse_uk_date, score_segment,
-                      group_key, collapse_corporate_groups)
+                      group_key, collapse_corporate_groups, rank_accounts)
 
 AS_OF = date(2026, 9, 1)
 
@@ -113,6 +116,39 @@ def test_live_charges_lift_an_otherwise_identical_company():
 def test_substance_column_is_preserved_for_inspection():
     segment = pd.DataFrame([_company("Ideal Ltd", "111", DEVELOPER, "01/03/2020")])
     assert "CommercialSubstance" in score_segment(segment, AS_OF).columns
+
+
+@pytest.mark.parametrize("legacy_csv", [False, True])
+def test_app_score_and_rank_match_pipeline_export(tmp_path, monkeypatch, legacy_csv):
+    segment = pd.DataFrame([
+        _company(f"Company {i} Ltd", f"{i:08}", DEVELOPER, f"{i:02}/03/2023")
+        for i in range(1, 25)
+    ])
+    ranked = collapse_corporate_groups(score_segment(
+        segment.assign(**{"RegAddress.AddressLine1": segment["CompanyNumber"]}), AS_OF,
+    ))
+    exported = ranked
+    if legacy_csv:
+        exported = ranked.drop(columns="Rank").round({"LifecycleFit": 3, "CommercialSubstance": 3})
+        assert not rank_accounts(exported)["Score"].equals(ranked["Score"])
+    exported.to_csv(tmp_path / "scored_segment.csv", index=False)
+    monkeypatch.setattr(config, "OUTPUT_DIR", str(tmp_path))
+
+    app = AppTest.from_file(str(Path(__file__).with_name("app.py"))).run()
+    assert not app.exception
+    columns = ["CompanyName", "Score", "Rank"]
+    pd.testing.assert_frame_equal(app.dataframe[0].value[columns], ranked[columns])
+
+
+def test_equal_scores_use_company_number_for_rank_and_group_representative():
+    segment = pd.DataFrame([
+        _company("PEARL A", "00000002", DEVELOPER, "01/03/2020"),
+        _company("PEARL B", "00000001", DEVELOPER, "01/03/2020"),
+    ])
+    for source in (segment, segment.iloc[::-1]):
+        scored = score_segment(source, AS_OF)
+        assert scored["CompanyNumber"].tolist() == ["00000001", "00000002"]
+        assert collapse_corporate_groups(scored)["CompanyNumber"].tolist() == ["00000001"]
 
 
 # --- Corporate group collapsing --------------------------------------------

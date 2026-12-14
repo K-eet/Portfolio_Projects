@@ -36,7 +36,7 @@ def parse_uk_date(value):
 
 
 def score_segment(segment, as_of):
-    """Attach the three components and the total score to every row.
+    """Attach the four components and the total score to every row.
 
     Returned sorted by score descending. The component columns are kept rather
     than dropped: a salesperson who cannot see *why* a company ranks third will
@@ -47,8 +47,7 @@ def score_segment(segment, as_of):
         incorporated = parse_uk_date(company.get("IncorporationDate"))
         if incorporated is None:
             # Cannot age a company without an incorporation date, and the
-            # lifecycle component is 40% of the score. Excluded rather than
-            # guessed at.
+            # lifecycle component depends on it. Excluded rather than guessed at.
             continue
 
         fit = scoring.industry_fit([company.get(c) for c in SIC_COLUMNS])
@@ -80,15 +79,27 @@ def score_segment(segment, as_of):
             # charges on a developer are development finance, i.e. live sites.
             "MortgageCharges": company.get("Mortgages.NumMortCharges"),
             "MortgagesOutstanding": company.get("Mortgages.NumMortOutstanding"),
-            "IndustryFit": round(fit, 3),
-            "CommercialSubstance": round(substance, 3),
-            "LifecycleFit": round(lifecycle, 3),
-            "FilingHealth": round(health, 3),
-            "Score": round(scoring.total_score(fit, lifecycle, substance, health), 1),
+            "IndustryFit": fit,
+            "CommercialSubstance": substance,
+            "LifecycleFit": lifecycle,
+            "FilingHealth": health,
         })
 
-    scored = pd.DataFrame(rows)
-    return scored.sort_values("Score", ascending=False).reset_index(drop=True)
+    return rank_accounts(pd.DataFrame(rows))
+
+
+def rank_accounts(accounts, weights=None):
+    """Rank by the displayed score, breaking ties by company number."""
+    scores = scoring.total_score(
+        accounts["IndustryFit"], accounts["LifecycleFit"],
+        accounts["CommercialSubstance"], accounts["FilingHealth"],
+        weights=weights,
+    ).round(1)
+    ranked = accounts.assign(Score=scores).sort_values(
+        ["Score", "CompanyNumber"], ascending=[False, True], ignore_index=True,
+    )
+    ranked["Rank"] = range(1, len(ranked) + 1)
+    return ranked
 
 
 def group_key(name, address_line_1, postcode):
@@ -130,6 +141,7 @@ def collapse_corporate_groups(scored):
     # Already sorted by score, so the first row of each group is its best.
     collapsed = keyed.drop_duplicates("_key", keep="first").copy()
     collapsed["GroupCompanies"] = collapsed["_key"].map(sizes).astype(int)
+    collapsed["Rank"] = range(1, len(collapsed) + 1)
     return collapsed.drop(columns="_key").reset_index(drop=True)
 
 
