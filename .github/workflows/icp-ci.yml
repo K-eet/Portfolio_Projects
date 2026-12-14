@@ -1,6 +1,7 @@
 name: ICP Project CI
 
 on:
+  workflow_dispatch:
   pull_request:
     paths:
       - "Ideal Customer Profile project/**"

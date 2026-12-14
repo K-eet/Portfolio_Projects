@@ -28,6 +28,7 @@ import re
 import time
 from urllib.parse import urljoin
 import zipfile
+import zlib
 
 import requests
 from requests.adapters import HTTPAdapter
@@ -168,6 +169,9 @@ def sha256_file(path):
     return digest.hexdigest()
 
 
+ARCHIVE_CORRUPTION_ERRORS = (zipfile.BadZipFile, zlib.error, EOFError, OSError)
+
+
 def validate_zip_archive(path):
     """Verify that `path` is a readable ZIP containing a non-empty CSV with a valid CRC."""
     with zipfile.ZipFile(path) as archive:
@@ -239,7 +243,7 @@ def download(
     if not force and os.path.exists(destination):
         try:
             validate_zip_archive(destination)
-        except (zipfile.BadZipFile, OSError) as exc:
+        except ARCHIVE_CORRUPTION_ERRORS as exc:
             print(f"Cached {destination} failed integrity check ({exc}) — re-downloading.")
         else:
             size_bytes = os.path.getsize(destination)

@@ -373,3 +373,49 @@ def test_filter_archive_rejects_invalid_utf8_leaving_prior_outputs_intact(tmp_pa
 
     assert out_csv.read_text(encoding="utf-8") == "prior-segment"
     assert meta_path.read_text(encoding="utf-8") == '{"snapshot_date": "2026-11-01"}'
+
+
+def test_download_recovers_from_corrupt_deflated_cache_zlib_error(tmp_path):
+    import zlib
+
+    # Create a real ZIP_DEFLATED archive and corrupt a byte in its compressed
+    # body so central-directory parsing succeeds but streaming raises zlib.error.
+    dest = tmp_path / "register.zip"
+    payload_rows = [
+        [f"DEV {i} LTD", f"1000{i:04d}"] + [""] * (len(get_data.WANTED_COLUMNS) - 2)
+        for i in range(200)
+    ]
+    _make_register_zip(dest, get_data.WANTED_COLUMNS, payload_rows)
+    good_bytes = dest.read_bytes()
+
+    with zipfile.ZipFile(dest) as zf:
+        info = zf.infolist()[0]
+        header_len = 30 + len(info.filename.encode("utf-8")) + len(info.extra)
+        data_offset = info.header_offset + header_len
+        comp_size = info.compress_size
+
+    corrupt = bytearray(good_bytes)
+    # Flip bytes inside the deflate stream to trigger zlib.error (invalid block type).
+    corrupt[data_offset] ^= 0xFF
+    corrupt[data_offset + min(1, comp_size - 1)] ^= 0xFF
+    dest.write_bytes(bytes(corrupt))
+
+    with pytest.raises(zlib.error):
+        get_data.validate_zip_archive(str(dest))
+
+    session = _SequencedSession([
+        _FlakyStreamResponse(
+            [good_bytes],
+            headers={"Content-Length": str(len(good_bytes)), "ETag": '"fresh-after-zlib"'},
+        ),
+    ])
+    dl = get_data.download(
+        "https://example.test/register.zip",
+        str(dest),
+        session=session,
+        force=False,
+    )
+    assert dl.cached is False
+    assert session.calls == 1
+    assert dest.read_bytes() == good_bytes
+    get_data.validate_zip_archive(str(dest))
