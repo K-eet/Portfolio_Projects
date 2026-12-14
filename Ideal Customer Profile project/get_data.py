@@ -25,6 +25,9 @@ import requests
 import config
 from scoring import parse_sic_code
 
+SIC_COLUMNS = ("SICCode.SicText_1", "SICCode.SicText_2",
+               "SICCode.SicText_3", "SICCode.SicText_4")
+
 # 15 of the 55 columns. Naming them explicitly keeps peak memory in the low
 # hundreds of MB rather than several GB, and documents what the score is
 # allowed to see.
@@ -100,8 +103,7 @@ def is_in_segment(row):
     if postcode_area(row["RegAddress.PostCode"]) not in config.LONDON_POSTCODE_AREAS:
         return False
 
-    for column in ("SICCode.SicText_1", "SICCode.SicText_2",
-                   "SICCode.SicText_3", "SICCode.SicText_4"):
+    for column in SIC_COLUMNS:
         if parse_sic_code(row[column]) in config.SIC_RELEVANCE:
             return True
     return False

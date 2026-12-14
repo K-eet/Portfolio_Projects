@@ -18,11 +18,10 @@ import pandas as pd
 
 import config
 import scoring
+from get_data import SIC_COLUMNS
 
 HEURISTIC_LINKAGE = "heuristic"
 
-SIC_COLUMNS = ["SICCode.SicText_1", "SICCode.SicText_2",
-               "SICCode.SicText_3", "SICCode.SicText_4"]
 SCORED_COLUMNS = [
     "CompanyName", "CompanyNumber", "AddressLine1", "Postcode", "PostTown", "Incorporated",
     "AgeYears", "PrimarySIC", "AccountsCategory", "MortgageCharges", "MortgagesOutstanding",
@@ -80,7 +79,7 @@ def score_segment(segment, as_of):
             "PostTown": company.get("RegAddress.PostTown"),
             "Incorporated": incorporated,
             "AgeYears": round(age, 1),
-            "PrimarySIC": company.get("SICCode.SicText_1"),
+            "PrimarySIC": company.get(SIC_COLUMNS[0]),
             "AccountsCategory": company.get("Accounts.AccountCategory"),
             "MortgageCharges": company.get("Mortgages.NumMortCharges"),
             "MortgagesOutstanding": company.get("Mortgages.NumMortOutstanding"),

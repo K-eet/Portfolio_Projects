@@ -82,6 +82,10 @@ def lifecycle_fit(age_years,
     return (decay_end - age_years) / (decay_end - plateau_end)
 
 
+def normalize_accounts_category(value):
+    return value.strip().upper() if isinstance(value, str) else ""
+
+
 def filing_health(accounts_next_due, accounts_category,
                   confirmation_next_due, as_of):
     """Score 0-1 on statutory filing punctuality, floored at zero.
@@ -100,7 +104,7 @@ def filing_health(accounts_next_due, accounts_category,
     if accounts_next_due is not None and accounts_next_due < as_of:
         score -= config.OVERDUE_ACCOUNTS_PENALTY
 
-    category = accounts_category.strip().upper() if isinstance(accounts_category, str) else ""
+    category = normalize_accounts_category(accounts_category)
     if category in config.DORMANT_ACCOUNT_CATEGORIES:
         score -= config.DORMANT_PENALTY
 
@@ -125,7 +129,7 @@ def commercial_substance(accounts_category, mortgages_outstanding,
     size_share = size_share if size_share is not None else config.SUBSTANCE_SIZE_SHARE
     saturation = saturation if saturation is not None else config.CHARGES_SATURATION
 
-    category = accounts_category.strip().upper() if isinstance(accounts_category, str) else ""
+    category = normalize_accounts_category(accounts_category)
     size = config.ACCOUNT_SIZE_SCORE.get(category, 0.0)
 
     try:
