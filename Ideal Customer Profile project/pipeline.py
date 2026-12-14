@@ -19,6 +19,8 @@ import pandas as pd
 import config
 import scoring
 
+HEURISTIC_LINKAGE = "heuristic"
+
 SIC_COLUMNS = ["SICCode.SicText_1", "SICCode.SicText_2",
                "SICCode.SicText_3", "SICCode.SicText_4"]
 
@@ -112,35 +114,38 @@ def group_key(name, address_line_1, postcode):
              for value in (name, address_line_1, postcode)]
     if not all(parts):
         return None
-    stem, street, postal = parts
-    return stem[0], " ".join(street), "".join(postal)
+    name_words, address_words, postcode_parts = parts
+    return name_words[0], " ".join(address_words), "".join(postcode_parts)
+
+
+def group_id_for(key):
+    digest = hashlib.sha256(json.dumps(key).encode("utf-8")).hexdigest()
+    return f"name-address-v1:{digest}"
 
 
 def collapse_corporate_groups(scored):
     """Select a representative legal entity per possible group; keep all IDs."""
-    keyed = scored.sort_values(["Score", "CompanyNumber"], ascending=[False, True]).copy()
-    clusters = {}
-    for company in keyed.itertuples(index=False):
+    ordered = sort_by_score(scored)
+    members_by_key = {}
+    for company in ordered.itertuples(index=False):
         key = group_key(company.CompanyName, company.AddressLine1, company.Postcode)
         if key is None:
             key = (company.CompanyNumber,)
-        clusters.setdefault(key, []).append(company.CompanyNumber)
+        members_by_key.setdefault(key, []).append(company.CompanyNumber)
 
     records = []
-    for key, numbers in clusters.items():
-        members = sorted(set(numbers))
+    for key, company_numbers in members_by_key.items():
+        members = sorted(set(company_numbers))
         linked = len(members) > 1
-        group_id = None
-        if linked:
-            digest = hashlib.sha256(json.dumps(key).encode("utf-8")).hexdigest()
-            group_id = f"name-address-v1:{digest}"
-        records.append((numbers[0], group_id, json.dumps(members),
-                        "heuristic" if linked else "not_linked", len(members)))
+        records.append((
+            company_numbers[0], group_id_for(key) if linked else None, json.dumps(members),
+            HEURISTIC_LINKAGE if linked else "not_linked", len(members),
+        ))
 
     linkage = pd.DataFrame(records, columns=[
         "CompanyNumber", "GroupID", "GroupMemberCompanyNumbers", "LinkageConfidence", "GroupCompanies",
     ])
-    collapsed = keyed.drop_duplicates("CompanyNumber").merge(linkage, on="CompanyNumber")
+    collapsed = ordered.drop_duplicates("CompanyNumber").merge(linkage, on="CompanyNumber")
     collapsed["Rank"] = range(1, len(collapsed) + 1)
     return collapsed
 

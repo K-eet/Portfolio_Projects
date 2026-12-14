@@ -17,7 +17,7 @@ import pandas as pd
 import streamlit as st
 
 import config
-from pipeline import rank_accounts
+from pipeline import HEURISTIC_LINKAGE, rank_accounts
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 SCORED_CSV = os.path.join(HERE, config.OUTPUT_DIR, "scored_segment.csv")
@@ -41,7 +41,7 @@ COMPANY_URL = "https://find-and-update.company-information.service.gov.uk/compan
 
 
 @st.cache_data
-def load_accounts(path, modified_ns):
+def load_accounts(path, csv_mtime_ns):
     """Cache a CSV version by path and modification time."""
     accounts = pd.read_csv(path, dtype={"CompanyNumber": str}, float_precision="round_trip")
     # "SW6 5BP" -> "SW": the postcode area, which is how config defines London.
@@ -228,7 +228,7 @@ with right:
     st.markdown("**What an opening line could cite**")
     for point in talking_points(row):
         st.markdown(f"- {point}")
-    if row.get("LinkageConfidence") == "heuristic":
+    if row.get("LinkageConfidence") == HEURISTIC_LINKAGE:
         st.caption(f"Heuristic linkage. Member company numbers: {row['GroupMemberCompanyNumbers']}")
     elif row["GroupCompanies"] > 1:
         st.caption("This historical export did not retain the other member company numbers.")
