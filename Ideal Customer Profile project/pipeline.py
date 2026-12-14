@@ -125,7 +125,16 @@ def group_id_for(key):
 
 def collapse_corporate_groups(scored):
     """Select a representative legal entity per possible group; keep all IDs."""
-    ordered = sort_by_score(scored)
+    entity_fields = scored.columns.drop("Rank", errors="ignore")
+    entities = scored.drop_duplicates(subset=entity_fields)
+    conflicting = entities.loc[entities["CompanyNumber"].duplicated(), "CompanyNumber"]
+    if not conflicting.empty:
+        raise ValueError(
+            f"Conflicting records for company number {conflicting.iloc[0]!r}; "
+            "correct the duplicate in the input segment and rerun the pipeline."
+        )
+
+    ordered = sort_by_score(entities)
     members_by_key = {}
     for company in ordered.itertuples(index=False):
         key = group_key(company.CompanyName, company.AddressLine1, company.Postcode)
@@ -145,7 +154,7 @@ def collapse_corporate_groups(scored):
     linkage = pd.DataFrame(records, columns=[
         "CompanyNumber", "GroupID", "GroupMemberCompanyNumbers", "LinkageConfidence", "GroupCompanies",
     ])
-    collapsed = ordered.drop_duplicates("CompanyNumber").merge(linkage, on="CompanyNumber")
+    collapsed = ordered.merge(linkage, on="CompanyNumber")
     collapsed["Rank"] = range(1, len(collapsed) + 1)
     return collapsed
 

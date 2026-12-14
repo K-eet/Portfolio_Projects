@@ -268,6 +268,27 @@ def test_group_linkage_preserves_member_strings_and_holds_when_representative_ch
     assert json.loads(second["GroupMemberCompanyNumbers"]) == ["00000002", "SC000001"]
 
 
+def test_grouping_rejects_conflicting_rows_for_one_legal_entity():
+    segment = pd.DataFrame([
+        _company("ALPHA A", "00000001", DEVELOPER, "01/03/2020"),
+        _company("BETA A", "00000001", DEVELOPER, "01/03/2020"),
+        _company("BETA B", "00000002", DEVELOPER, "01/03/2020"),
+    ])
+    with pytest.raises(ValueError, match="Conflicting records for company number '00000001'"):
+        collapse_corporate_groups(score_segment(segment, AS_OF))
+
+
+def test_grouping_counts_identical_duplicate_rows_once():
+    first = _company("PEARL A", "00000001", DEVELOPER, "01/03/2020")
+    second = _company("PEARL B", "00000002", DEVELOPER, "01/03/2020")
+    segment = pd.DataFrame([first, first, second])
+    accounts = collapse_corporate_groups(score_segment(segment, AS_OF))
+
+    assert accounts["CompanyNumber"].tolist() == ["00000001"]
+    assert accounts["GroupCompanies"].tolist() == [2]
+    assert json.loads(accounts.iloc[0]["GroupMemberCompanyNumbers"]) == ["00000001", "00000002"]
+
+
 @pytest.mark.parametrize("missing", [None, "", float("nan")])
 def test_missing_address_does_not_link_unrelated_entities(missing):
     segment = pd.DataFrame([
