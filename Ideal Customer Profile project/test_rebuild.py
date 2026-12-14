@@ -8,6 +8,7 @@ and standalone pipeline manifest metadata).
 
 import csv
 import io
+import json
 import os
 import zipfile
 
@@ -626,7 +627,24 @@ def test_standalone_pipeline_publishes_validated_generation_and_rejects_missing_
     gen_dirs = os.listdir(os.path.join(kwargs["output_dir"], "generations"))
     assert len(gen_dirs) == rebuild.RETAINED_GENERATIONS
 
-    # Missing segment_meta.json must refuse to borrow the newer manifest date implicitly.
+    # Standalone scoring with a date before incorporation produces 0 accounts and
+    # must fail validation BEFORE switching the live pointer or leaving staged dirs.
+    before_gen = pub["generation"]
+    before_dirs = set(os.listdir(os.path.join(kwargs["output_dir"], "generations")))
+    with pytest.raises(ValueError, match="0 ranked accounts"):
+        pipeline.run(
+            segment_csv=kwargs["segment_csv"],
+            output_dir=kwargs["output_dir"],
+            as_of="1990-01-01",
+            meta_path=kwargs["segment_meta_path"],
+            manifest_path=kwargs["manifest_path"],
+            publish_manifest=True,
+        )
+    assert manifest.load_manifest(kwargs["manifest_path"])["generation"] == before_gen
+    assert set(os.listdir(os.path.join(kwargs["output_dir"], "generations"))) == before_dirs
+
+    # Missing segment_meta.json must refuse to borrow provenance from the existing manifest,
+    # even when --as-of is passed explicitly.
     os.unlink(kwargs["segment_meta_path"])
     with pytest.raises(ValueError, match="Segment metadata .* is missing"):
         pipeline.run(
@@ -636,6 +654,57 @@ def test_standalone_pipeline_publishes_validated_generation_and_rejects_missing_
             manifest_path=kwargs["manifest_path"],
             publish_manifest=True,
         )
+    with pytest.raises(ValueError, match="Segment metadata .* is missing"):
+        pipeline.run(
+            segment_csv=kwargs["segment_csv"],
+            output_dir=kwargs["output_dir"],
+            as_of="2026-12-13",
+            meta_path=kwargs["segment_meta_path"],
+            manifest_path=kwargs["manifest_path"],
+            publish_manifest=True,
+        )
+
+
+def test_cache_copy_race_verifies_private_copy_hash(tmp_path, monkeypatch):
+    zip_a = _zip_from_rows([_make_row("RUN A DEV LTD", "61000001", postcode="W1S 1BJ")])
+    zip_b = _zip_from_rows([_make_row("RUN B DEV LTD", "61000002", postcode="SW6 5BP")])
+
+    session_a = _FakeSession(zip_a, etag='"etag-race-A"')
+    kwargs_a = _rebuild_kwargs(tmp_path, session_a)
+    # Prime the shared cache and manifest with Run A's ZIP and ETag.
+    rebuild.rebuild(snapshot_date="2026-12-13", **kwargs_a)
+
+    # Simulate Run B replacing the shared cache ZIP after Run A verifies it
+    # (_cached_zip_matches_remote) but right before Run A copies it to its private dir.
+    real_copyfile = rebuild.shutil.copyfile
+    swapped = {"done": False}
+    shared_zip = os.path.join(kwargs_a["raw_dir"], "BasicCompanyDataAsOneFile-2026-12-13.zip")
+
+    def _racy_copyfile(src, dst, *args, **kwargs):
+        if not swapped["done"] and os.path.abspath(src) == os.path.abspath(shared_zip):
+            swapped["done"] = True
+            with open(shared_zip, "wb") as fh:
+                fh.write(zip_b)
+        return real_copyfile(src, dst, *args, **kwargs)
+
+    monkeypatch.setattr(rebuild.shutil, "copyfile", _racy_copyfile)
+
+    res = rebuild.rebuild(snapshot_date="2026-12-13", skip_if_unchanged=False, **kwargs_a)
+    assert swapped["done"] is True
+    man = res["manifest"]
+    assert man["source_etag"] == '"etag-race-A"'
+    scored_path = os.path.join(kwargs_a["output_dir"], man["artifacts"]["scored_csv"]["path"])
+    assert list(pd.read_csv(scored_path)["CompanyName"]) == ["RUN A DEV LTD"]
+
+
+def _rehash_tampered_csvs(pub, out_dir, scored_path, top_path):
+    tampered = dict(pub)
+    tampered["artifacts"] = {
+        **pub["artifacts"],
+        "scored_csv": rebuild._artifact_record(str(scored_path), str(out_dir)),
+        "top_csv": rebuild._artifact_record(str(top_path), str(out_dir)),
+    }
+    return tampered
 
 
 def test_validate_generation_rejects_group_companies_undercount(tmp_path):
@@ -648,19 +717,115 @@ def test_validate_generation_rejects_group_companies_undercount(tmp_path):
     scored_path = out_dir / pub["artifacts"]["scored_csv"]["path"]
     top_path = out_dir / pub["artifacts"]["top_csv"]["path"]
 
-    # Mutate GroupCompanies from 2 -> 1 in both CSVs (keeping GroupMemberCompanyNumbers)
-    # and recompute hashes/sizes so only GroupCompanies reconciliation catches it.
     for path, comp in ((scored_path, "gzip"), (top_path, None)):
         df = pd.read_csv(path, dtype=str)
         assert int(df.loc[0, "GroupCompanies"]) == 2
         df.loc[0, "GroupCompanies"] = "1"
         df.to_csv(path, index=False, compression=comp)
 
-    tampered = dict(pub)
-    tampered["artifacts"] = {
-        **pub["artifacts"],
-        "scored_csv": rebuild._artifact_record(str(scored_path), str(out_dir)),
-        "top_csv": rebuild._artifact_record(str(top_path), str(out_dir)),
-    }
     with pytest.raises(ValueError, match="GroupCompanies"):
-        rebuild.validate_generation(tampered, output_dir=str(out_dir))
+        rebuild.validate_generation(_rehash_tampered_csvs(pub, out_dir, scored_path, top_path), output_dir=str(out_dir))
+
+
+def test_validate_generation_rejects_fractional_group_companies(tmp_path):
+    session = _FakeSession(_build_sample_zip_bytes(), etag='"etag-frac"')
+    kwargs = _rebuild_kwargs(tmp_path, session)
+    out_dir = tmp_path / "outputs"
+
+    res = rebuild.rebuild(snapshot_date="2026-12-13", **kwargs)
+    pub = dict(res["manifest"])
+    scored_path = out_dir / pub["artifacts"]["scored_csv"]["path"]
+    top_path = out_dir / pub["artifacts"]["top_csv"]["path"]
+
+    for path, comp in ((scored_path, "gzip"), (top_path, None)):
+        df = pd.read_csv(path, dtype=str)
+        df.loc[0, "GroupCompanies"] = "2.9"
+        df.to_csv(path, index=False, compression=comp)
+
+    with pytest.raises(ValueError, match="must be an integer"):
+        rebuild.validate_generation(_rehash_tampered_csvs(pub, out_dir, scored_path, top_path), output_dir=str(out_dir))
+
+
+def test_validate_generation_rejects_duplicate_member_ids(tmp_path):
+    session = _FakeSession(_build_sample_zip_bytes(), etag='"etag-dupmem"')
+    kwargs = _rebuild_kwargs(tmp_path, session)
+    out_dir = tmp_path / "outputs"
+
+    res = rebuild.rebuild(snapshot_date="2026-12-13", **kwargs)
+    pub = dict(res["manifest"])
+    scored_path = out_dir / pub["artifacts"]["scored_csv"]["path"]
+    top_path = out_dir / pub["artifacts"]["top_csv"]["path"]
+
+    for path, comp in ((scored_path, "gzip"), (top_path, None)):
+        df = pd.read_csv(path, dtype=str)
+        rep = df.loc[0, "CompanyNumber"]
+        df.loc[0, "GroupMemberCompanyNumbers"] = json.dumps([rep, rep])
+        df.to_csv(path, index=False, compression=comp)
+
+    with pytest.raises(ValueError, match="unique GroupMemberCompanyNumbers"):
+        rebuild.validate_generation(_rehash_tampered_csvs(pub, out_dir, scored_path, top_path), output_dir=str(out_dir))
+
+
+def test_validate_generation_isolates_member_list_and_entity_sum_guards(tmp_path):
+    # 2 ranked representatives: one group of 2 + one standalone company of 1 (total 3 entities).
+    rows = [
+        _make_row("ALPHA DEV LTD", "70000001", postcode="W1S 1BJ"),
+        _make_row("ALPHA DEV SPV LTD", "70000002", postcode="W1S 1BJ"),
+        _make_row("BETA SOLO LTD", "70000003", postcode="SW6 5BP"),
+    ]
+    session = _FakeSession(_zip_from_rows(rows), etag='"etag-iso"')
+    kwargs = _rebuild_kwargs(tmp_path, session)
+    out_dir = tmp_path / "outputs"
+
+    res = rebuild.rebuild(snapshot_date="2026-12-13", **kwargs)
+    pub = dict(res["manifest"])
+    scored_path = out_dir / pub["artifacts"]["scored_csv"]["path"]
+    top_path = out_dir / pub["artifacts"]["top_csv"]["path"]
+    orig_df = pd.read_csv(scored_path, dtype=str)
+    assert sorted(int(x) for x in orig_df["GroupCompanies"]) == [1, 2]
+
+    # Case A: swap GroupCompanies between the two rows so the total sum stays 3
+    # (only the per-row GroupMemberCompanyNumbers guard can catch this).
+    swapped_df = orig_df.copy()
+    swapped_df["GroupCompanies"] = list(reversed(list(orig_df["GroupCompanies"])))
+    swapped_df.to_csv(scored_path, index=False, compression="gzip")
+    swapped_df.to_csv(top_path, index=False)
+    with pytest.raises(ValueError, match="unique GroupMemberCompanyNumbers"):
+        rebuild.validate_generation(_rehash_tampered_csvs(pub, out_dir, scored_path, top_path), output_dir=str(out_dir))
+
+    # Case B: shrink the 2-member group to 1 in BOTH GroupCompanies and GroupMemberCompanyNumbers
+    # so every row reconciles with its own member list, leaving ONLY the total-entity sum guard.
+    shrunk_df = orig_df.copy()
+    for idx in range(len(shrunk_df)):
+        if int(shrunk_df.loc[idx, "GroupCompanies"]) == 2:
+            shrunk_df.loc[idx, "GroupCompanies"] = "1"
+            shrunk_df.loc[idx, "GroupMemberCompanyNumbers"] = json.dumps([shrunk_df.loc[idx, "CompanyNumber"]])
+    shrunk_df.to_csv(scored_path, index=False, compression="gzip")
+    shrunk_df.to_csv(top_path, index=False)
+    with pytest.raises(ValueError, match="GroupCompanies total"):
+        rebuild.validate_generation(_rehash_tampered_csvs(pub, out_dir, scored_path, top_path), output_dir=str(out_dir))
+
+
+def test_rebuild_accounts_for_nonzero_exact_duplicates_dropped(tmp_path):
+    dup_row = _make_row("DUP DEV LTD", "80000001", postcode="W1S 1BJ")
+    rows = [
+        dup_row,
+        dup_row,
+        _make_row("OTHER DEV LTD", "80000002", postcode="SW6 5BP"),
+    ]
+    session = _FakeSession(_zip_from_rows(rows), etag='"etag-exact-dup"')
+    kwargs = _rebuild_kwargs(tmp_path, session)
+    out_dir = tmp_path / "outputs"
+
+    res = rebuild.rebuild(snapshot_date="2026-12-13", **kwargs)
+    pub = res["manifest"]
+    assert pub["counts"]["scored_companies"] == 3
+    assert pub["counts"]["exact_duplicates_dropped"] == 1
+    assert pub["counts"]["accounts_ranked"] == 2
+    assert pub["counts"]["groups_collapsed"] == 0
+    rebuild.validate_generation(pub, output_dir=str(out_dir))
+
+    bad = dict(pub)
+    bad["counts"] = {**pub["counts"], "exact_duplicates_dropped": 0}
+    with pytest.raises(ValueError, match="Count mismatch"):
+        rebuild.validate_generation(bad, output_dir=str(out_dir))

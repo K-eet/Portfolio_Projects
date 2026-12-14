@@ -192,30 +192,6 @@ def _resolve_as_of(
     return resolve_snapshot_date(meta_path=meta_path, manifest_path=manifest_path)
 
 
-def _allocate_standalone_generation(output_dir, snapshot_date, segment_sha256):
-    generations_root = os.path.join(output_dir, "generations")
-    os.makedirs(generations_root, exist_ok=True)
-    base_id = f"{snapshot_date}-{segment_sha256[:8]}"
-    suffix = 0
-    while True:
-        gen_id = base_id if suffix == 0 else f"{base_id}-{suffix}"
-        gen_dir = os.path.join(generations_root, gen_id)
-        try:
-            os.makedirs(gen_dir, exist_ok=False)
-            return gen_id, gen_dir
-        except FileExistsError:
-            suffix += 1
-
-
-def _artifact_record(path, output_dir):
-    rel_path = os.path.relpath(os.path.abspath(path), os.path.abspath(output_dir))
-    return {
-        "path": rel_path.replace(os.sep, "/"),
-        "sha256": get_data.sha256_file(path),
-        "size_bytes": os.path.getsize(path),
-    }
-
-
 def _publish_standalone_generation(
     *,
     accounts,
@@ -227,11 +203,16 @@ def _publish_standalone_generation(
     meta_path,
     manifest_path,
 ):
-    """Publish standalone `python pipeline.py` outputs as a validated immutable generation."""
+    """Publish standalone `python pipeline.py` outputs through rebuild's validated generation path."""
     segment_meta = load_manifest(meta_path)
     existing = load_manifest(manifest_path)
-    base = segment_meta or existing
-    if not base:
+    if segment_meta is None:
+        if existing is not None:
+            raise ValueError(
+                f"Segment metadata {meta_path} is missing while {manifest_path} exists — "
+                "run `python rebuild.py --latest` or `python get_data.py` to establish "
+                "source provenance before standalone scoring."
+            )
         full_path = os.path.join(output_dir, config.SCORED_OUTPUT_FILENAME)
         top_path = os.path.join(output_dir, f"top_{top_n}.csv")
         with atomic_output_path(full_path) as tmp_full:
@@ -240,15 +221,17 @@ def _publish_standalone_generation(
             accounts.head(top_n).to_csv(tmp_top, index=False)
         return full_path, top_path
 
-    source_snapshot = base.get("snapshot_date") or reference_date.isoformat()
-    base_counts = base.get("counts") or {}
+    import rebuild
+
+    source_snapshot = segment_meta.get("snapshot_date") or reference_date.isoformat()
+    base_counts = segment_meta.get("counts") or {}
     counts = {
         "companies_scanned": base_counts.get("companies_scanned", scoring_counts["segment_companies"]),
         "bad_rows_skipped": base_counts.get("bad_rows_skipped", 0),
         **scoring_counts,
     }
     seg_sha = get_data.sha256_file(segment_csv)
-    generation_id, generation_dir = _allocate_standalone_generation(
+    generation_id, generation_dir = rebuild._allocate_generation_dir(
         output_dir, source_snapshot, seg_sha
     )
     committed = False
@@ -263,22 +246,23 @@ def _publish_standalone_generation(
         chart.build(accounts, chart_path, snapshot_date=source_snapshot)
 
         artifacts = {
-            "scored_csv": _artifact_record(full_path, output_dir),
-            "top_csv": _artifact_record(top_path, output_dir),
-            "chart_png": _artifact_record(chart_path, output_dir),
+            "scored_csv": rebuild._artifact_record(full_path, output_dir),
+            "top_csv": rebuild._artifact_record(top_path, output_dir),
+            "chart_png": rebuild._artifact_record(chart_path, output_dir),
         }
         updated = build_manifest(
             snapshot_date=source_snapshot,
             scored_as_of=reference_date.isoformat(),
-            source_file=base.get("source_file"),
-            source_url=base.get("source_url"),
+            source_file=segment_meta.get("source_file"),
+            source_url=segment_meta.get("source_url"),
             source_sha256=None,
             source_etag=None,
-            source_size_bytes=base.get("source_size_bytes") or 0,
+            source_size_bytes=segment_meta.get("source_size_bytes") or 0,
             counts=counts,
             generation=generation_id,
             artifacts=artifacts,
         )
+        rebuild.validate_generation(updated, output_dir=output_dir)
         save_manifest(updated, os.path.join(generation_dir, os.path.basename(manifest_path)))
         save_manifest(updated, manifest_path)
         committed = True
@@ -286,46 +270,13 @@ def _publish_standalone_generation(
         if not committed:
             shutil.rmtree(generation_dir, ignore_errors=True)
 
-    for src, flat_name in (
-        (top_path, f"top_{top_n}.csv"),
-        (chart_path, os.path.basename(config.CHART_PNG)),
-    ):
-        dst = os.path.join(output_dir, flat_name)
-        if os.path.abspath(src) != os.path.abspath(dst):
-            with atomic_output_path(dst) as tmp_dst:
-                shutil.copyfile(src, tmp_dst)
-
-    _prune_standalone_generations(
+    rebuild._mirror_convenience_artifacts(top_path, chart_path, output_dir)
+    rebuild._prune_old_generations(
         output_dir,
         active_generation=generation_id,
         manifest_path=manifest_path,
     )
     return full_path, top_path
-
-
-def _prune_standalone_generations(output_dir, *, active_generation, manifest_path, keep=3):
-    generations_root = os.path.join(output_dir, "generations")
-    if not os.path.isdir(generations_root):
-        return
-    keep_set = {active_generation}
-    live = load_manifest(manifest_path)
-    if live and live.get("generation"):
-        keep_set.add(live["generation"])
-    entries = [
-        name for name in os.listdir(generations_root)
-        if os.path.isdir(os.path.join(generations_root, name))
-    ]
-    entries.sort(
-        key=lambda name: (os.path.getmtime(os.path.join(generations_root, name)), name),
-        reverse=True,
-    )
-    for name in entries:
-        if len(keep_set) >= keep:
-            break
-        keep_set.add(name)
-    for name in entries:
-        if name not in keep_set:
-            shutil.rmtree(os.path.join(generations_root, name), ignore_errors=True)
 
 
 def run(
@@ -362,10 +313,11 @@ def run(
 
     # Scored as at the snapshot date, not today. Ages and overdue flags must
     # not drift every time the script is re-run against a fixed CSV.
-    if publish_manifest and as_of is None and load_manifest(meta_path) is None and load_manifest(manifest_path) is not None:
+    if publish_manifest and load_manifest(meta_path) is None and load_manifest(manifest_path) is not None:
         raise ValueError(
             f"Segment metadata {meta_path} is missing while {manifest_path} exists — "
-            "run `python rebuild.py --latest` or pass `--as-of YYYY-MM-DD` explicitly."
+            "run `python rebuild.py --latest` or `python get_data.py` to establish "
+            "source provenance before standalone scoring."
         )
     reference_date = _resolve_as_of(as_of, meta_path=meta_path, manifest_path=manifest_path)
     scored = score_segment(segment, reference_date)

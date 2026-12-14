@@ -278,18 +278,37 @@ def validate_generation(
                 f"!= scored CSV distinct scores ({actual_distinct:,})."
             )
     if "GroupCompanies" in scored_df.columns:
-        group_counts = pd.to_numeric(scored_df["GroupCompanies"], errors="raise").astype(int)
+        group_counts = []
+        for comp_no, raw_n in zip(scored_df["CompanyNumber"], scored_df["GroupCompanies"]):
+            text = "" if pd.isna(raw_n) else str(raw_n).strip()
+            try:
+                parsed_n = int(text)
+            except ValueError as exc:
+                raise ValueError(
+                    f"GroupCompanies must be an integer for company {comp_no!r}, got {raw_n!r}."
+                ) from exc
+            if parsed_n < 1:
+                raise ValueError(
+                    f"GroupCompanies must be >= 1 for company {comp_no!r}, got {parsed_n}."
+                )
+            group_counts.append(parsed_n)
         if "GroupMemberCompanyNumbers" in scored_df.columns:
             for comp_no, expected_n, raw_members in zip(
                 scored_df["CompanyNumber"], group_counts, scored_df["GroupMemberCompanyNumbers"]
             ):
                 members = json.loads(raw_members)
-                if not isinstance(members, list) or len(members) != expected_n or comp_no not in members:
+                if (
+                    not isinstance(members, list)
+                    or not all(isinstance(m, str) and m.strip() for m in members)
+                    or len(set(members)) != len(members)
+                    or len(members) != expected_n
+                    or comp_no not in members
+                ):
                     raise ValueError(
                         f"GroupCompanies ({expected_n}) does not reconcile with "
-                        f"GroupMemberCompanyNumbers for company {comp_no!r}."
+                        f"unique GroupMemberCompanyNumbers for company {comp_no!r}."
                     )
-        actual_entities = int(group_counts.sum())
+        actual_entities = sum(group_counts)
         expected_entities = counts["scored_companies"] - exact_duplicates_dropped
         if actual_entities != expected_entities:
             raise ValueError(
@@ -422,13 +441,15 @@ def rebuild(
             try:
                 shutil.copyfile(zip_path, run_zip_path)
                 get_data.validate_zip_archive(run_zip_path)
-                download_info = get_data.DownloadInfo(
-                    path=run_zip_path,
-                    sha256=get_data.sha256_file(run_zip_path),
-                    size_bytes=os.path.getsize(run_zip_path),
-                    etag=(head_info or {}).get("etag"),
-                    cached=True,
-                )
+                copied_sha = get_data.sha256_file(run_zip_path)
+                if copied_sha == existing.get("source_sha256"):
+                    download_info = get_data.DownloadInfo(
+                        path=run_zip_path,
+                        sha256=copied_sha,
+                        size_bytes=os.path.getsize(run_zip_path),
+                        etag=(head_info or {}).get("etag"),
+                        cached=True,
+                    )
             except get_data.ARCHIVE_CORRUPTION_ERRORS:
                 download_info = None
         if download_info is None:
