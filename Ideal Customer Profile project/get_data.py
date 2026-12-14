@@ -25,6 +25,7 @@ import hashlib
 import io
 import os
 import re
+import time
 from urllib.parse import urljoin
 import zipfile
 
@@ -167,10 +168,80 @@ def sha256_file(path):
     return digest.hexdigest()
 
 
-def download(url, destination, session=None):
-    """Stream the snapshot atomically to `destination`, verifying size and zip integrity."""
-    if os.path.exists(destination):
-        if zipfile.is_zipfile(destination):
+def validate_zip_archive(path):
+    """Verify that `path` is a readable ZIP containing a non-empty CSV with a valid CRC."""
+    with zipfile.ZipFile(path) as archive:
+        csv_names = [n for n in archive.namelist() if n.lower().endswith(".csv")]
+        if not csv_names:
+            raise zipfile.BadZipFile(f"No CSV file found inside {path}.")
+        csv_name = csv_names[0]
+        total_bytes = 0
+        with archive.open(csv_name) as member:
+            while True:
+                block = member.read(DOWNLOAD_BLOCK_SIZE)
+                if not block:
+                    break
+                total_bytes += len(block)
+        if total_bytes == 0:
+            raise zipfile.BadZipFile(f"{csv_name} inside {path} is empty.")
+
+
+def _stream_download_once(http, url, tmp_path):
+    """Stream `url` into `tmp_path`, returning (sha256_fingerprint, written_bytes, etag)."""
+    digest = hashlib.sha256()
+    written = 0
+    etag = None
+
+    with http.get(url, stream=True, timeout=(15, 120)) as response:
+        response.raise_for_status()
+        etag = response.headers.get("ETag")
+        expected_length = response.headers.get("Content-Length")
+        expected_bytes = (
+            int(expected_length)
+            if expected_length and expected_length.isdigit()
+            else None
+        )
+
+        with open(tmp_path, "wb") as handle:
+            for block in response.iter_content(chunk_size=DOWNLOAD_BLOCK_SIZE):
+                if not block:
+                    continue
+                handle.write(block)
+                digest.update(block)
+                written += len(block)
+                if written % (50 << 20) < DOWNLOAD_BLOCK_SIZE:
+                    print(f"  {written / 1e6:,.0f} MB")
+
+    if expected_bytes is not None and written != expected_bytes:
+        raise IOError(
+            f"Truncated download for {url}: got {written:,} bytes, "
+            f"expected {expected_bytes:,}."
+        )
+    validate_zip_archive(tmp_path)
+    return digest.hexdigest(), written, etag
+
+
+def download(
+    url,
+    destination,
+    session=None,
+    force=False,
+    max_attempts=4,
+    backoff_seconds=1.0,
+    sleep=time.sleep,
+):
+    """Stream the snapshot atomically to `destination`, validating the CSV member CRC.
+
+    Computes a local SHA-256 fingerprint of the downloaded archive (Companies House
+    does not publish an independent checksum) and retries transient mid-body drops
+    with a fresh temporary file per attempt so prior cache entries stay intact.
+    """
+    if not force and os.path.exists(destination):
+        try:
+            validate_zip_archive(destination)
+        except (zipfile.BadZipFile, OSError) as exc:
+            print(f"Cached {destination} failed integrity check ({exc}) — re-downloading.")
+        else:
             size_bytes = os.path.getsize(destination)
             print(f"Using cached {destination} ({size_bytes / 1e6:,.0f} MB)")
             return DownloadInfo(
@@ -180,49 +251,30 @@ def download(url, destination, session=None):
                 etag=None,
                 cached=True,
             )
-        print(f"Cached {destination} is not a valid ZIP — re-downloading.")
 
     http = session or build_http_session()
     print(f"Downloading {url}")
     print("~470 MB — this takes under a minute on a fast connection.")
 
-    digest = hashlib.sha256()
-    written = 0
-    etag = None
-
-    with atomic_output_path(destination) as tmp_path:
-        with http.get(url, stream=True, timeout=(15, 120)) as response:
-            response.raise_for_status()
-            etag = response.headers.get("ETag")
-            expected_length = response.headers.get("Content-Length")
-            expected_bytes = (
-                int(expected_length)
-                if expected_length and expected_length.isdigit()
-                else None
+    for attempt in range(1, max_attempts + 1):
+        try:
+            with atomic_output_path(destination) as tmp_path:
+                fingerprint, written, etag = _stream_download_once(http, url, tmp_path)
+            break
+        except (requests.RequestException, IOError) as exc:
+            if attempt >= max_attempts:
+                raise
+            delay = backoff_seconds * (2 ** (attempt - 1))
+            print(
+                f"Download attempt {attempt}/{max_attempts} failed ({exc}); "
+                f"retrying in {delay:.1f}s..."
             )
+            sleep(delay)
 
-            with open(tmp_path, "wb") as handle:
-                for block in response.iter_content(chunk_size=DOWNLOAD_BLOCK_SIZE):
-                    if not block:
-                        continue
-                    handle.write(block)
-                    digest.update(block)
-                    written += len(block)
-                    if written % (50 << 20) < DOWNLOAD_BLOCK_SIZE:
-                        print(f"  {written / 1e6:,.0f} MB")
-
-        if expected_bytes is not None and written != expected_bytes:
-            raise IOError(
-                f"Truncated download for {url}: got {written:,} bytes, "
-                f"expected {expected_bytes:,}."
-            )
-        if not zipfile.is_zipfile(tmp_path):
-            raise zipfile.BadZipFile(f"Downloaded file from {url} is not a valid ZIP archive.")
-
-    print(f"Wrote {destination} ({written / 1e6:,.0f} MB, sha256={digest.hexdigest()[:12]}...)")
+    print(f"Wrote {destination} ({written / 1e6:,.0f} MB, sha256={fingerprint[:12]}...)")
     return DownloadInfo(
         path=destination,
-        sha256=digest.hexdigest(),
+        sha256=fingerprint,
         size_bytes=written,
         etag=etag,
         cached=False,
@@ -240,22 +292,28 @@ def postcode_area(postcode):
     return match["area"] if match else ""
 
 
+def _is_eligible_fields(status, postcode, sic_values):
+    """Single source of truth for the three segment membership gates."""
+    if str(status).strip() != "Active":
+        return False
+
+    if postcode_area(postcode) not in config.LONDON_POSTCODE_AREAS:
+        return False
+
+    return any(parse_sic_code(value) in config.SIC_RELEVANCE for value in sic_values)
+
+
 def is_in_segment(row):
     """Does this company belong in the target segment at all?
 
     Require Active register status (not verified trading), a London
     registration postcode, and at least one relevant SIC in any slot.
     """
-    if str(row["CompanyStatus"]).strip() != "Active":
-        return False
-
-    if postcode_area(row["RegAddress.PostCode"]) not in config.LONDON_POSTCODE_AREAS:
-        return False
-
-    for column in SIC_COLUMNS:
-        if parse_sic_code(row[column]) in config.SIC_RELEVANCE:
-            return True
-    return False
+    return _is_eligible_fields(
+        row["CompanyStatus"],
+        row["RegAddress.PostCode"],
+        (row[column] for column in SIC_COLUMNS),
+    )
 
 
 def filter_archive(zip_path, output_csv=config.SEGMENT_CSV):
@@ -278,7 +336,7 @@ def filter_archive(zip_path, output_csv=config.SEGMENT_CSV):
 
         with archive.open(csv_name) as raw_handle:
             text_handle = io.TextIOWrapper(
-                raw_handle, encoding="utf-8-sig", errors="replace", newline=""
+                raw_handle, encoding="utf-8-sig", errors="strict", newline=""
             )
             reader = csv.reader(text_handle)
             try:
@@ -301,8 +359,6 @@ def filter_archive(zip_path, output_csv=config.SEGMENT_CSV):
             status_idx = col_index["CompanyStatus"]
             postcode_idx = col_index["RegAddress.PostCode"]
             sic_indices = [col_index[col] for col in SIC_COLUMNS]
-            london_areas = config.LONDON_POSTCODE_AREAS
-            relevant_sics = config.SIC_RELEVANCE
 
             with atomic_output_path(output_csv) as tmp_csv:
                 with open(tmp_csv, "w", encoding="utf-8", newline="") as out_handle:
@@ -318,11 +374,11 @@ def filter_archive(zip_path, output_csv=config.SEGMENT_CSV):
                         if companies_scanned % PROGRESS_EVERY_ROWS == 0:
                             print(f"  scanned {companies_scanned:,} — kept {kept:,}")
 
-                        if row[status_idx].strip() != "Active":
-                            continue
-                        if postcode_area(row[postcode_idx]) not in london_areas:
-                            continue
-                        if not any(parse_sic_code(row[i]) in relevant_sics for i in sic_indices):
+                        if not _is_eligible_fields(
+                            row[status_idx],
+                            row[postcode_idx],
+                            (row[i] for i in sic_indices),
+                        ):
                             continue
 
                         writer.writerow([row[i] for i in wanted_indices])
