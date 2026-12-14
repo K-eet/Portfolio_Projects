@@ -889,3 +889,95 @@ def test_validate_generation_rejects_member_id_repeated_across_groups(tmp_path):
             _rehash_tampered_csvs(pub, out_dir, scored_path, top_path),
             output_dir=str(out_dir),
         )
+
+
+def test_validate_only_cli_gate_blocks_one_company_candidate(tmp_path, monkeypatch):
+    # Reproduce the exact gate run by .github/workflows/icp-refresh.yml before git commit/push.
+    prev_session = _FakeSession(_build_multi_account_zip_bytes(10), etag='"etag-10"')
+    prev_dir = tmp_path / "prev"
+    prev_result = rebuild.rebuild(
+        snapshot_date="2026-12-13",
+        **_rebuild_kwargs(prev_dir, prev_session),
+    )
+    prev_manifest_path = tmp_path / "prev_manifest.json"
+    manifest.save_manifest(prev_result["manifest"], str(prev_manifest_path))
+
+    cand_session = _FakeSession(_zip_from_rows([_make_row("ONE CO LTD", "40000001")]), etag='"etag-1"')
+    cand_dir = tmp_path / "cand"
+    rebuild.rebuild(
+        snapshot_date="2026-12-13",
+        **_rebuild_kwargs(cand_dir, cand_session),
+    )
+
+    monkeypatch.setattr(rebuild.config, "OUTPUT_DIR", str(cand_dir / "outputs"))
+    monkeypatch.setattr(rebuild.config, "MANIFEST_PATH", str(cand_dir / "outputs" / "manifest.json"))
+
+    with pytest.raises(ValueError, match="Implausible volume change"):
+        rebuild.main(["--validate-only", "--previous-manifest", str(prev_manifest_path)])
+
+
+def test_refresh_workflow_pins_default_branch_and_fails_closed_without_baseline(tmp_path):
+    import re
+    import subprocess
+
+    repo_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    refresh_yml = open(
+        os.path.join(repo_root, ".github", "workflows", "icp-refresh.yml"),
+        encoding="utf-8",
+    ).read()
+    ci_yml = open(
+        os.path.join(repo_root, ".github", "workflows", "icp-ci.yml"),
+        encoding="utf-8",
+    ).read()
+
+    assert "ref: ${{ github.event.repository.default_branch }}" in refresh_yml
+    assert "python rebuild.py --validate-only --previous-manifest /tmp/prev_manifest.json" in refresh_yml
+    assert "rm -f /tmp/prev_manifest.json" not in refresh_yml
+    assert "REFRESH_PR_TOKEN" in refresh_yml
+    assert "name: ICP Project CI" in ci_yml
+    assert "ICP Project CI" in refresh_yml
+    assert "ICP Tests" not in refresh_yml
+    assert "workflow_dispatch:" in ci_yml
+
+    # Extract and actually execute the baseline-manifest shell step in a temp git repo
+    # for both (1) missing manifest and (2) committed zero-byte manifest to prove it fails closed.
+    match = re.search(
+        r"- name: Save baseline manifest for volume gate\s+run: \|\n((?:[ ]{10}.*\n)+)",
+        refresh_yml,
+    )
+    assert match, "Baseline manifest step not found in icp-refresh.yml"
+    step_script = "\n".join(line[10:] for line in match.group(1).splitlines())
+    out_file = tmp_path / "prev_manifest.json"
+    step_script = step_script.replace("/tmp/prev_manifest.json", str(out_file))
+
+    git_repo = tmp_path / "repo"
+    git_repo.mkdir()
+    subprocess.run(["git", "init", "-q"], cwd=git_repo, check=True)
+    subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=git_repo, check=True)
+    subprocess.run(["git", "config", "user.name", "Test"], cwd=git_repo, check=True)
+    (git_repo / "README.md").write_text("empty\n", encoding="utf-8")
+    subprocess.run(["git", "add", "README.md"], cwd=git_repo, check=True)
+    subprocess.run(["git", "commit", "-q", "-m", "init"], cwd=git_repo, check=True)
+
+    missing_res = subprocess.run(
+        ["bash", "-euo", "pipefail", "-c", step_script],
+        cwd=git_repo,
+        capture_output=True,
+        text=True,
+    )
+    assert missing_res.returncode != 0, "Baseline step must fail closed when manifest is missing from HEAD"
+
+    # Case 2: committed zero-byte manifest in HEAD must also fail closed (`test -s`).
+    empty_manifest = git_repo / "Ideal Customer Profile project" / "outputs" / "manifest.json"
+    empty_manifest.parent.mkdir(parents=True, exist_ok=True)
+    empty_manifest.write_bytes(b"")
+    subprocess.run(["git", "add", str(empty_manifest)], cwd=git_repo, check=True)
+    subprocess.run(["git", "commit", "-q", "-m", "empty baseline"], cwd=git_repo, check=True)
+
+    empty_res = subprocess.run(
+        ["bash", "-euo", "pipefail", "-c", step_script],
+        cwd=git_repo,
+        capture_output=True,
+        text=True,
+    )
+    assert empty_res.returncode != 0, "Baseline step must fail closed when committed manifest is empty"
