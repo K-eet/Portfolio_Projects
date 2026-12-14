@@ -5,12 +5,16 @@ on a small hand-built segment where the right answer is arguable in words.
 """
 
 from datetime import date
+from pathlib import Path
 
 import pandas as pd
 import pytest
+import streamlit as st
+from streamlit.testing.v1 import AppTest
 
+import config
 from pipeline import (parse_uk_date, score_segment,
-                      group_key, collapse_corporate_groups)
+                      group_key, collapse_corporate_groups, rank_accounts)
 
 AS_OF = date(2026, 9, 1)
 
@@ -113,6 +117,88 @@ def test_live_charges_lift_an_otherwise_identical_company():
 def test_substance_column_is_preserved_for_inspection():
     segment = pd.DataFrame([_company("Ideal Ltd", "111", DEVELOPER, "01/03/2020")])
     assert "CommercialSubstance" in score_segment(segment, AS_OF).columns
+
+
+@pytest.mark.parametrize("legacy_csv", [False, True])
+def test_app_score_and_rank_match_pipeline_export(tmp_path, monkeypatch, legacy_csv):
+    segment = pd.DataFrame([
+        _company(f"Company {i} Ltd", f"{i:08}", DEVELOPER, f"{i:02}/03/2023")
+        for i in range(1, 25)
+    ])
+    ranked = collapse_corporate_groups(score_segment(
+        segment.assign(**{"RegAddress.AddressLine1": segment["CompanyNumber"]}), AS_OF,
+    ))
+    if legacy_csv:
+        exported = ranked.drop(columns="Rank").round({"LifecycleFit": 3, "CommercialSubstance": 3})
+        assert not rank_accounts(exported)["Score"].equals(ranked["Score"])
+    else:
+        exported = ranked.iloc[::-1]
+    exported.to_csv(tmp_path / "scored_segment.csv", index=False)
+    monkeypatch.setattr(config, "OUTPUT_DIR", str(tmp_path))
+
+    st.cache_data.clear()
+    app = AppTest.from_file(str(Path(__file__).with_name("app.py"))).run()
+    assert not app.exception
+    columns = ["CompanyName", "Score", "Rank"]
+    pd.testing.assert_frame_equal(app.dataframe[0].value[columns].reset_index(drop=True), ranked[columns])
+
+
+def test_app_reweighting_ranks_rounded_ties_by_company_number(tmp_path, monkeypatch):
+    segment = pd.DataFrame([
+        _company("ALPHA LTD", "00000001", DEVELOPER, "01/03/2020"),
+        _company("BETA LTD", "00000002", DEVELOPER, "01/03/2020"),
+        _company("GAMMA LTD", "00000003", DEVELOPER, "01/03/2020"),
+    ])
+    scored = score_segment(segment, AS_OF).assign(
+        IndustryFit=[0.7, 1.0, 0.25],
+        LifecycleFit=[0.5001, 0.5004, 0.8],
+    )
+    collapse_corporate_groups(rank_accounts(scored)).to_csv(tmp_path / "scored_segment.csv", index=False)
+    monkeypatch.setattr(config, "OUTPUT_DIR", str(tmp_path))
+
+    st.cache_data.clear()
+    app = AppTest.from_file(str(Path(__file__).with_name("app.py"))).run()
+    for key in config.WEIGHTS:
+        app.slider(key=f"w_{key}").set_value(100 if key == "lifecycle_fit" else 0)
+    app.run()
+
+    assert not app.exception
+    table = app.dataframe[0].value
+    assert table["CompanyName"].tolist() == ["GAMMA LTD", "ALPHA LTD", "BETA LTD"]
+    assert table["Score"].tolist() == [80.0, 50.0, 50.0]
+    assert table["Rank"].tolist() == [1, 2, 3]
+    assert table["Moved"].tolist() == [2, 0, -2]
+
+
+def test_equal_scores_use_company_number_for_rank_and_group_representative():
+    segment = pd.DataFrame([
+        _company("PEARL A", "00000002", DEVELOPER, "01/03/2020"),
+        _company("PEARL B", "00000001", DEVELOPER, "01/03/2020"),
+    ])
+    for source in (segment, segment.iloc[::-1]):
+        scored = score_segment(source, AS_OF)
+        assert scored["CompanyNumber"].tolist() == ["00000001", "00000002"]
+        assert scored["Rank"].tolist() == [1, 2]
+        assert collapse_corporate_groups(scored)["CompanyNumber"].tolist() == ["00000001"]
+
+
+def test_rebuild_preserves_python_rounding_at_a_score_midpoint():
+    company = _company("Midpoint Ltd", "00000001", "56101 - Licensed restaurants",
+                       "01/09/2022", category="GROUP", conf_due="01/08/2026")
+    company["SICCode.SicText_2"] = "68100 - Buying and selling of own real estate"
+    company["Mortgages.NumMortOutstanding"] = "0"
+    assert score_segment(pd.DataFrame([company]), AS_OF).iloc[0]["Score"] == 71.3
+
+
+def test_app_labels_the_historical_score_breakdown_as_approximate():
+    st.cache_data.clear()
+    app = AppTest.from_file(str(Path(__file__).with_name("app.py"))).run()
+    app.selectbox[0].set_value("HE4 CREWE 1 GP LIMITED").run()
+
+    assert not app.exception
+    assert app.dataframe[1].value["Approx. points"].sum() == pytest.approx(95.4)
+    assert any("95.5 points in total" in item.value for item in app.caption)
+    assert any("may not add up to the total" in item.value for item in app.caption)
 
 
 # --- Corporate group collapsing --------------------------------------------

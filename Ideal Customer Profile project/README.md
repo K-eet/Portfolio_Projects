@@ -61,6 +61,10 @@ at least one of six relevant SIC codes.
 The full ranking is in [`outputs/scored_segment.csv`](outputs/) and the top 25 is in
 [`outputs/top_25.csv`](outputs/).
 
+At default weights the app preserves the committed export's scores and pipeline order, including
+historical ties. New rebuilds and app reweighting break ties in the one-decimal score by company
+number, in ascending order.
+
 ## Two problems I found in the output
 
 **4,401 companies tied at exactly 100.** The first version scored industry, lifecycle and filing

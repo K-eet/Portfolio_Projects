@@ -17,7 +17,7 @@ import pandas as pd
 import streamlit as st
 
 import config
-import scoring
+from pipeline import rank_accounts
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 SCORED_CSV = os.path.join(HERE, config.OUTPUT_DIR, "scored_segment.csv")
@@ -42,7 +42,7 @@ COMPANY_URL = "https://find-and-update.company-information.service.gov.uk/compan
 
 @st.cache_data
 def load_accounts():
-    accounts = pd.read_csv(SCORED_CSV, dtype={"CompanyNumber": str})
+    accounts = pd.read_csv(SCORED_CSV, dtype={"CompanyNumber": str}, float_precision="round_trip")
     # "SW6 5BP" -> "SW": the postcode area, which is how config defines London.
     accounts["PostcodeArea"] = (
         accounts["Postcode"].fillna("").str.upper().str.extract(r"^([A-Z]+)")[0].fillna("")
@@ -50,18 +50,10 @@ def load_accounts():
     accounts["SIC"] = accounts["PrimarySIC"].fillna("None supplied")
     accounts["MortgagesOutstanding"] = pd.to_numeric(
         accounts["MortgagesOutstanding"], errors="coerce").fillna(0).astype(int)
-    accounts["DefaultRank"] = range(1, len(accounts) + 1)
+    if "Rank" not in accounts:  # The original snapshot stored rank as row order.
+        accounts["Rank"] = range(1, len(accounts) + 1)
+    accounts["DefaultRank"] = accounts["Rank"]
     return accounts
-
-
-def score_with(accounts, weights):
-    """Re-total every account under the visitor's weights, using the model's own
-    scoring.total_score so the app cannot drift from the pipeline."""
-    return scoring.total_score(
-        accounts["IndustryFit"], accounts["LifecycleFit"],
-        accounts["CommercialSubstance"], accounts["FilingHealth"],
-        weights=weights,
-    )
 
 
 def talking_points(row):
@@ -142,10 +134,8 @@ with st.sidebar:
 # ---------------------------------------------------------------------------
 # Re-score, filter, rank
 # ---------------------------------------------------------------------------
-ranked = accounts.copy()
-ranked["Score"] = score_with(ranked, weights).round(1)
-ranked = ranked.sort_values(["Score", "DefaultRank"], ascending=[False, True])
-ranked["Rank"] = range(1, len(ranked) + 1)
+reweighted = weights != config.WEIGHTS
+ranked = rank_accounts(accounts, weights) if reweighted else accounts.sort_values("Rank")
 ranked["Moved"] = ranked["DefaultRank"] - ranked["Rank"]
 
 view = ranked
@@ -165,7 +155,6 @@ if view.empty:
     st.stop()
 
 shortlist = view.head(top_n)
-reweighted = any(raw[k] * 100 / total != v for k, v in config.WEIGHTS.items())
 
 c1, c2, c3 = st.columns(3)
 c1.metric("Accounts in your segment", f"{len(view):,}")
@@ -179,6 +168,8 @@ c3.metric(f"New to the top {top_n} under your weights", new_entries,
 # The call list
 # ---------------------------------------------------------------------------
 st.subheader(f"Call order — top {len(shortlist)}")
+st.caption("Default weights keep the export's published order. The committed export predates "
+           "the company-number tie-break used on rebuilds and when weights change.")
 table = shortlist.assign(
     Link=shortlist["CompanyNumber"].map(COMPANY_URL.format),
     Activity=shortlist["SIC"].str.replace(r"^\d+\s*-\s*", "", regex=True),
@@ -227,10 +218,12 @@ with left:
     breakdown = pd.DataFrame({
         "Component": [label for _, label in COMPONENTS.values()],
         "Score (0–1)": [row[col] for col, _ in COMPONENTS.values()],
-        "Weight": [round(weights[k], 1) for k in COMPONENTS],
+        "Weight": [weights[k] for k in COMPONENTS],
     })
-    breakdown["Points"] = (breakdown["Score (0–1)"] * breakdown["Weight"]).round(1)
-    st.dataframe(breakdown, hide_index=True, width="stretch")
+    breakdown["Approx. points"] = breakdown["Score (0–1)"] * breakdown["Weight"]
+    st.dataframe(breakdown.round({"Weight": 1, "Approx. points": 1}), hide_index=True, width="stretch")
+    st.caption("Approximate contributions may not add up to the total: each is rounded, "
+               "and the historical export also rounds component scores.")
     st.caption(f"{row['Score']:.1f} points in total — rank {row['Rank']:,} of {len(ranked):,}.")
 with right:
     st.markdown("**What an opening line could cite**")
