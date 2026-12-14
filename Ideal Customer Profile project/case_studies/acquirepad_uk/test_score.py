@@ -1,5 +1,7 @@
 """Tests for score.py, each named for the rule it protects."""
 
+import pytest
+
 import score
 
 DIRECT = [d for d in score.WEIGHTS if d != "trigger"]
@@ -38,6 +40,21 @@ def test_trigger_parts_add_up_and_cap_at_three():
 def test_a_score_above_zero_without_a_url_is_rejected():
     row = make_row(deal_flow=2)
     assert any("deal_flow" in p for p in score.check_row(row))
+
+
+@pytest.mark.parametrize("url", [
+    "httpbogus", "http:/missing-host", "https://", "ftp://example.com",
+    "http://[invalid", "https://has space.example", "https://user@",
+])
+def test_invalid_links_cannot_back_scores_or_text(url):
+    row = make_row(deal_flow=2, sources=f"deal_flow: {url} | first_move: {url} | systems: {url}")
+    row.update(first_move="Jane Doe", systems="Example system")
+
+    assert score.check_row(row) == [
+        "deal_flow scores 2 with no source URL",
+        "first_move is filled in with no source URL",
+        "systems is filled in with no source URL",
+    ]
 
 
 def test_active_capital_needs_its_own_source():
@@ -79,3 +96,13 @@ def test_sources_page_lists_every_firm_and_marks_the_page_cut():
     assert all(f"Firm {i}" in md for i in range(score.PAGE_TOP_N + 2))
     assert "## Not on the page" in md
     assert "[example.com](https://www.example.com/0)" in md
+
+
+def test_sources_page_omits_malformed_links_but_keeps_valid_citations():
+    row = make_row(deal_flow=2, sources="deal_flow: httpbogus ; http://example.com/path")
+    row.update(why_fit="Fit", trigger="No UK trigger found.")
+
+    assert score.check_row(row) == []
+    md = score.sources_markdown(score.rank([row]))
+    assert "httpbogus" not in md
+    assert "[example.com](http://example.com/path)" in md
