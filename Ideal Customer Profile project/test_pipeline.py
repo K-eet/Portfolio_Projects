@@ -128,17 +128,46 @@ def test_app_score_and_rank_match_pipeline_export(tmp_path, monkeypatch, legacy_
     ranked = collapse_corporate_groups(score_segment(
         segment.assign(**{"RegAddress.AddressLine1": segment["CompanyNumber"]}), AS_OF,
     ))
-    exported = ranked
     if legacy_csv:
         exported = ranked.drop(columns="Rank").round({"LifecycleFit": 3, "CommercialSubstance": 3})
         assert not rank_accounts(exported)["Score"].equals(ranked["Score"])
+    else:
+        exported = ranked.iloc[::-1]
     exported.to_csv(tmp_path / "scored_segment.csv", index=False)
     monkeypatch.setattr(config, "OUTPUT_DIR", str(tmp_path))
 
+    st.cache_data.clear()
     app = AppTest.from_file(str(Path(__file__).with_name("app.py"))).run()
     assert not app.exception
     columns = ["CompanyName", "Score", "Rank"]
-    pd.testing.assert_frame_equal(app.dataframe[0].value[columns], ranked[columns])
+    pd.testing.assert_frame_equal(app.dataframe[0].value[columns].reset_index(drop=True), ranked[columns])
+
+
+def test_app_reweighting_ranks_rounded_ties_by_company_number(tmp_path, monkeypatch):
+    segment = pd.DataFrame([
+        _company("ALPHA LTD", "00000001", DEVELOPER, "01/03/2020"),
+        _company("BETA LTD", "00000002", DEVELOPER, "01/03/2020"),
+        _company("GAMMA LTD", "00000003", DEVELOPER, "01/03/2020"),
+    ])
+    scored = score_segment(segment, AS_OF).assign(
+        IndustryFit=[0.7, 1.0, 0.25],
+        LifecycleFit=[0.5001, 0.5004, 0.8],
+    )
+    collapse_corporate_groups(rank_accounts(scored)).to_csv(tmp_path / "scored_segment.csv", index=False)
+    monkeypatch.setattr(config, "OUTPUT_DIR", str(tmp_path))
+
+    st.cache_data.clear()
+    app = AppTest.from_file(str(Path(__file__).with_name("app.py"))).run()
+    for key in config.WEIGHTS:
+        app.slider(key=f"w_{key}").set_value(100 if key == "lifecycle_fit" else 0)
+    app.run()
+
+    assert not app.exception
+    table = app.dataframe[0].value
+    assert table["CompanyName"].tolist() == ["GAMMA LTD", "ALPHA LTD", "BETA LTD"]
+    assert table["Score"].tolist() == [80.0, 50.0, 50.0]
+    assert table["Rank"].tolist() == [1, 2, 3]
+    assert table["Moved"].tolist() == [2, 0, -2]
 
 
 def test_equal_scores_use_company_number_for_rank_and_group_representative():
