@@ -167,7 +167,7 @@ def main():
 
     os.makedirs(config.OUTPUT_DIR, exist_ok=True)
     segment = pd.read_csv(config.SEGMENT_CSV, dtype=str)
-    print(f"Loaded {len(segment):,} companies in segment")
+    print(f"Loaded {len(segment):,} rows in segment")
 
     # Scored as at the snapshot date, not today. Ages and overdue flags must
     # not drift every time the script is re-run against a fixed CSV.
@@ -175,8 +175,9 @@ def main():
     scored = score_segment(segment, as_of)
 
     accounts = collapse_corporate_groups(scored)
-    print(f"Ranked {len(accounts):,} representatives from {len(scored):,} legal entities "
-          f"({len(scored) - len(accounts):,} additional heuristic group members)")
+    legal_entities = accounts["GroupCompanies"].sum()
+    print(f"Ranked {len(accounts):,} representatives from {legal_entities:,} legal entities "
+          f"({legal_entities - len(accounts):,} additional heuristic group members)")
 
     full_path = os.path.join(config.OUTPUT_DIR, "scored_segment.csv")
     top_path = os.path.join(config.OUTPUT_DIR, f"top_{config.TOP_N}.csv")

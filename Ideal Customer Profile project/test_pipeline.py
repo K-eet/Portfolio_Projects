@@ -15,6 +15,7 @@ import streamlit as st
 from streamlit.testing.v1 import AppTest
 
 import config
+import pipeline
 from pipeline import (parse_uk_date, score_segment,
                       group_key, collapse_corporate_groups, rank_accounts)
 
@@ -287,6 +288,21 @@ def test_grouping_counts_identical_duplicate_rows_once():
     assert accounts["CompanyNumber"].tolist() == ["00000001"]
     assert accounts["GroupCompanies"].tolist() == [2]
     assert json.loads(accounts.iloc[0]["GroupMemberCompanyNumbers"]) == ["00000001", "00000002"]
+
+
+def test_pipeline_summary_excludes_duplicate_rows_from_linkage_counts(tmp_path, monkeypatch, capsys):
+    first = _company("PEARL A", "00000001", DEVELOPER, "01/03/2020")
+    second = _company("PEARL B", "00000002", DEVELOPER, "01/03/2020")
+    segment_path = tmp_path / "segment.csv"
+    pd.DataFrame([first, first, second]).to_csv(segment_path, index=False)
+    monkeypatch.setattr(config, "SEGMENT_CSV", segment_path)
+    monkeypatch.setattr(config, "OUTPUT_DIR", tmp_path)
+
+    pipeline.main()
+
+    output = capsys.readouterr().out
+    assert "Loaded 3 rows in segment" in output
+    assert "Ranked 1 representatives from 2 legal entities (1 additional heuristic group members)" in output
 
 
 @pytest.mark.parametrize("missing", [None, "", float("nan")])
