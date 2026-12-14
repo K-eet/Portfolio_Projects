@@ -1,9 +1,8 @@
 # [WIP 11/10/26] Which 25 UK property developers should a sales team call first?
 
 This project builds a ranked call list from the Companies House public register. It starts with
-5.7 million UK companies, filters them down to London property developers, scores each one as a
-sales prospect, and ends with three outbound emails to the top three. Each email opens with a fact
-about that company taken from the data.
+5.7 million UK companies, filters for London registrations and development-related activity codes,
+and scores the results as potential sales prospects. It ends with three illustrative outbound emails.
 
 The example client is a company selling land-sourcing and planning software to property
 developers, the market that startups like [LandTech](https://land.tech), [Orbital](https://www.orbital.tech/uk) and [Searchland](https://searchland.co.uk/) are in. The scoring
@@ -22,10 +21,10 @@ There is also an interactive version where you can set the weights yourself. See
 
 | Component | Weight | What it measures |
 |---|---|---|
-| **Industry fit** | 35 | How close the company's SIC code is to property development. Graded from 1.0 down to 0.25. |
+| **Industry fit** | 35 | How close the company's best matching SIC code is to property development. Secondary codes are discounted. |
 | **Lifecycle fit** | 25 | Company age. Zero under 2 years, full marks from 4 to 9, falling to zero at 20. |
 | **Commercial substance** | 25 | Whether the company is big enough to buy: its accounts type, plus outstanding mortgage charges. |
-| **Filing health** | 15 | Whether filings are up to date. Overdue or dormant companies lose points. |
+| **Filing health** | 15 | Whether filings are up to date. Overdue filings and `DORMANT` or `NO ACCOUNTS FILED` categories lose points. |
 
 Each component scores between 0 and 1, and the weights add up to 100, so the total is a score out
 of 100.
@@ -41,10 +40,14 @@ team can see why an account ranks where it does and disagree with it.
 | Passed the segment filter | 156,107 |
 | Additional legal entities matched by the historical grouping rule | 19,565 |
 | **Accounts ranked** | **136,542** |
-| Distinct scores | 807 |
+| Distinct scores in the committed CSV | 802 |
 
-The segment filter keeps a company if it is active, registered in a London postcode area, and has
-at least one of six relevant SIC codes.
+The segment filter requires register status `Active`, a London registration postcode, and at least
+one of six relevant SIC codes in any of the four slots. `Active` is not evidence of trading: the
+committed ranking contains 46,099 rows in the `DORMANT` or `NO ACCOUNTS FILED` accounts categories.
+It also contains 6,506 rows with a primary SIC outside the shortlist; secondary SIC codes can
+qualify an entity. Those cases are permitted by design. Industry fit is the largest single weight,
+not a guarantee that one eligible company outranks another.
 
 ![Age distribution of the segment against the scoring window](outputs/segment_age.png)
 
@@ -130,7 +133,7 @@ Keep credit checks as a separate step, for the reason given above.
 | `pipeline.py` | Scores, merges groups and ranks |
 | `chart.py` | Draws the age distribution chart |
 | `app.py` | The interactive ranking |
-| `test_scoring.py` · `test_pipeline.py` | 42 tests |
+| `test_scoring.py` · `test_pipeline.py` | Tests for scoring, selection, linkage and app/pipeline parity |
 
 ## Running it
 
@@ -151,7 +154,10 @@ streamlit run app.py
 ```
 
 This opens at `http://localhost:8501`. It reads the ranked list already committed in `outputs/`,
-so there is nothing to download first. In the app you can:
+so there is nothing to download first. Default weights show the exported scores and ranks unchanged.
+Custom weights use the exported component values (rounded in the historical CSV) and break score
+ties by company number. New exports keep full component precision and explicit ranks. In the app
+you can:
 
 - move the four weights and watch the call list re-order, with each account's change in rank
   against the default weights
@@ -168,7 +174,9 @@ python -m pytest -q    # runs the tests
 ```
 
 `get_data.py` only needs running again if you change the segment definition (the SIC codes or the
-geography). Changing the weights only needs `pipeline.py`.
+geography). Changing the weights only needs `pipeline.py`. A rebuild requires the matching raw
+snapshot or a cached `data/segment.csv`; the source does not keep every historical snapshot online.
+Rows with missing or future incorporation dates are not scored.
 
 ## Using it for a different market
 
@@ -182,8 +190,8 @@ because the current values are argued for property developers specifically.
 1. **No revenue data.** Companies House does not publish turnover for small companies. Size is
    estimated from the accounts type and the number of charges.
 2. **Registered address is not trading address.** Many companies use a formation agent or a head
-   office as their registered address, so this is a list of developers registered in London, and
-   many of them build elsewhere.
+   office as their registered address, so a London registration does not establish where a company
+   trades or builds.
 3. **SIC codes are self-declared.** Nobody audits them, and a company that changed its business
    years ago may never have updated its entry.
 

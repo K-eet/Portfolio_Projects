@@ -51,7 +51,6 @@ def _company(name, number, sic, incorporated, accounts_due="01/03/2027",
         "RegAddress.PostTown": "LONDON",
         "IncorporationDate": incorporated,
         "Accounts.NextDueDate": accounts_due,
-        "Accounts.LastMadeUpDate": "01/03/2026",
         "Accounts.AccountCategory": category,
         "ConfStmtNextDueDate": conf_due,
         "Mortgages.NumMortCharges": "2",
@@ -149,6 +148,29 @@ def test_segment_rejects_disallowed_postcode_letters(postcode):
 
     company["RegAddress.PostCode"] = postcode
     assert not is_in_segment(company)
+
+
+@pytest.mark.parametrize("category", ["DORMANT", "NO ACCOUNTS FILED"])
+def test_accounts_category_affects_scoring_not_segment_membership(category):
+    company = _company("Example Ltd", "111", DEVELOPER, "01/03/2020", category=category)
+    company["CompanyStatus"] = "Active"
+
+    assert is_in_segment(company)
+    scored = score_segment(pd.DataFrame([company]), AS_OF)
+    assert scored.iloc[0]["FilingHealth"] == pytest.approx(1 - config.DORMANT_PENALTY)
+
+
+def test_segment_checks_secondary_sic_slots():
+    unrelated = "56101 - Licensed restaurants"
+    company = _company("Example Ltd", "111", unrelated, "01/03/2020")
+    company["CompanyStatus"] = "Active"
+    assert not is_in_segment(company)
+
+    company["SICCode.SicText_4"] = DEVELOPER
+    assert is_in_segment(company)
+    scored = score_segment(pd.DataFrame([company]), AS_OF)
+    assert scored.iloc[0]["PrimarySIC"] == unrelated
+    assert scored.iloc[0]["IndustryFit"] == pytest.approx(config.SECONDARY_SIC_DISCOUNT)
 
 def test_component_columns_are_preserved_for_inspection():
     # A score a salesperson cannot decompose is a score they will not trust.

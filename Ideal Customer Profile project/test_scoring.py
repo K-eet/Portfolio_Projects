@@ -130,8 +130,6 @@ def test_substance_micro_entity_with_no_charges_scores_low():
     assert commercial_substance("MICRO ENTITY", 0) == pytest.approx(0.13)
 
 def test_substance_charges_saturate_at_three():
-    # The gap between one site and three is commercially large; between
-    # forty and forty-three it is not.
     assert commercial_substance("FULL", 3) == commercial_substance("FULL", 40)
 
 def test_substance_unknown_category_scores_zero_on_size():
@@ -159,9 +157,13 @@ def test_total_score_weights_sum_to_one_hundred():
     assert sum(config.WEIGHTS.values()) == 100
 
 def test_total_score_wrong_industry_caps_at_sixty_five():
-    # Industry fit is 35 points, so a perfect-but-irrelevant company cannot
-    # outrank a good-fit one on the other three components alone.
     assert total_score(0.0, 1.0, 1.0, 1.0) == 65.0
+
+def test_industry_weight_is_not_an_ordering_guarantee():
+    irrelevant = total_score(0.0, 1.0, 1.0, 1.0)
+    fit_only = total_score(1.0, 0.0, 0.0, 0.0)
+    assert fit_only == 35.0
+    assert irrelevant > fit_only
 
 def test_total_score_substance_breaks_the_tie_it_was_added_for():
     # The regression this component exists to prevent: two companies identical
