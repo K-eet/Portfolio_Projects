@@ -36,10 +36,10 @@ See the [activity evidence log](data/activity_evidence.csv) for dated transactio
 |---|---|---|
 | Segment | 2 | [meilleurescpi.com](https://www.meilleurescpi.com/actualites/iroko-zen-investit-dans-un-actif-de-bureaux-au-coeur-de-londres/) |
 | Size | 3 | [centraledesscpi.com](https://www.centraledesscpi.com/article/iroko-2-milliards-encours-marigny-capital-2026) |
-| UK deal flow | 1 | [meilleurescpi.com](https://www.meilleurescpi.com/actualites/iroko-zen-investit-dans-un-actif-de-bureaux-au-coeur-de-londres/) |
+| UK deal flow | 1 | [meilleurescpi.com](https://www.meilleurescpi.com/actualites/iroko-zen-investit-dans-un-actif-de-bureaux-au-coeur-de-londres/), [businessimmo.com](https://www.businessimmo.com/actualites/article/1945956538/iroko-zen-soffre-un-immeuble-de-bureaux-a-londres-pour-pres-de-25-m) |
 | Operating breadth | 2 | [meilleurescpi.com](https://www.meilleurescpi.com/actualites/iroko-accelere-son-expansion-europeenne-avec-une-implantation-a-londres/) |
 | Trigger: event | 2 | [greenstreetnews.com](https://greenstreetnews.com/article/iroko-strengthens-uk-presence/), [costar.com](https://www.costar.com/article/599226372/french-property-firm-iroko-appoints-uk-chief) |
-| Trigger: active capital | 1 | [meilleurescpi.com](https://www.meilleurescpi.com/actualites/iroko-zen-investit-dans-un-actif-de-bureaux-au-coeur-de-londres/) |
+| Trigger: active capital | 1 | [meilleurescpi.com](https://www.meilleurescpi.com/actualites/iroko-zen-investit-dans-un-actif-de-bureaux-au-coeur-de-londres/), [businessimmo.com](https://www.businessimmo.com/actualites/article/1945956538/iroko-zen-soffre-un-immeuble-de-bureaux-a-londres-pour-pres-de-25-m) |
 | Trigger: data hire | 0 | unverified |
 | Warm path | 2 | [costar.com](https://www.costar.com/article/599226372/french-property-firm-iroko-appoints-uk-chief), [acquirepad.com](https://www.acquirepad.com/customers) |
 | First move | text | [costar.com](https://www.costar.com/article/599226372/french-property-firm-iroko-appoints-uk-chief), [linkedin.com](https://www.linkedin.com/company/iroko-eu/people/?facetCurrentFunction=8%2C13%2C9) |
@@ -65,7 +65,7 @@ See the [activity evidence log](data/activity_evidence.csv) for dated transactio
 ### 4. Swiss Life Asset Managers UK (70.0)
 
 - **Fit assessment:** UK team of about £2bn that buys and sells for funds and separate accounts.
-- **Recorded trigger:** January 2026: new co-CEOs took over the UK business.
+- **Recorded trigger:** 1 January 2026: Tim Munn and Eduardo Illitsch took over as UK co-CEOs.
 - **Illustrative first move:** Co-CEOs Tim Munn and Eduardo Illitsch. Explore whether former Swiss Life colleagues can suggest a route in.
 
 | Evidence | Score | Sources |
@@ -74,7 +74,7 @@ See the [activity evidence log](data/activity_evidence.csv) for dated transactio
 | Size | 3 | [wealthbriefing.com](https://www.wealthbriefing.com/html/article.php/swiss-life-am-in-uk-unveils-change-at-the-top) |
 | UK deal flow | 1 | [uk.swisslife-am.com](https://uk.swisslife-am.com/en/home/news/united-kingdom/institutional/2026/0121-avonmouth-logistics.html) |
 | Operating breadth | 2 | [uk.swisslife-am.com](https://uk.swisslife-am.com/en/home/about.html) |
-| Trigger: event | 1 | [realassets.ipe.com](https://realassets.ipe.com/news/people-moves-munn-and-illitsch-named-co-ceos-of-swiss-life-am-uk/10132859.article) |
+| Trigger: event | 1 | [uk.swisslife-am.com](https://uk.swisslife-am.com/en/home/news/united-kingdom/institutional/2026/0121-avonmouth-logistics.html), [uk.swisslife-am.com](https://uk.swisslife-am.com/en/home/news/united-kingdom/corporate/company-news/2025/1001-leadership-transition-uk.html) |
 | Trigger: active capital | 1 | [uk.swisslife-am.com](https://uk.swisslife-am.com/en/home/news/united-kingdom/institutional/2026/0121-avonmouth-logistics.html) |
 | Trigger: data hire | 0 | unverified |
 | Warm path | 2 | [wealthbriefing.com](https://wealthbriefing.com/html/article.php?id=197961), [acquirepad.com](https://www.acquirepad.com/company) |
@@ -112,7 +112,7 @@ See the [activity evidence log](data/activity_evidence.csv) for dated transactio
 | Size | 3 | [irei.com](https://irei.com/news/dream-acquires-chancerygate-a-u-k-based-industrial-asset-manager-and-developer/) |
 | UK deal flow | 1 | [bclplaw.com](https://www.bclplaw.com/en-US/events-insights-news/bclp-real-estate-team-advised-chancerygate-on-the-pound155-million-acquisition-of-the-world-freight-terminal-manchester-airport-manchester.html) |
 | Operating breadth | 2 | [irei.com](https://irei.com/news/dream-acquires-chancerygate-a-u-k-based-industrial-asset-manager-and-developer/) |
-| Trigger: event | 2 | [businesswire.com](https://www.businesswire.com/news/home/20260730297448/en/Dream-Industrial-REIT-Announces-Entry-Into-U.K.-Multi-Let-Industrial-Market-and-Growth-of-Strategic-Private-Ventures-in-Europe), [irei.com](https://irei.com/news/dream-acquires-chancerygate-a-u-k-based-industrial-asset-manager-and-developer/) |
+| Trigger: event | 2 | [investors.dream.ca](https://investors.dream.ca/wp-content/uploads/2026/07/CG-PRESS-Release-DIR-2026.07.30-FINAL.pdf), [businesswire.com](https://www.businesswire.com/news/home/20260730297448/en/Dream-Industrial-REIT-Announces-Entry-Into-U.K.-Multi-Let-Industrial-Market-and-Growth-of-Strategic-Private-Ventures-in-Europe), [irei.com](https://irei.com/news/dream-acquires-chancerygate-a-u-k-based-industrial-asset-manager-and-developer/) |
 | Trigger: active capital | 1 | [bclplaw.com](https://www.bclplaw.com/en-US/events-insights-news/bclp-real-estate-team-advised-chancerygate-on-the-pound155-million-acquisition-of-the-world-freight-terminal-manchester-airport-manchester.html) |
 | Trigger: data hire | 0 | unverified |
 | Warm path | 0 | unverified |
@@ -158,24 +158,24 @@ See the [activity evidence log](data/activity_evidence.csv) for dated transactio
 
 - **Fit assessment:** German all-in-one manager, investment to property management, buying in London.
 - **Recorded trigger:** May 2026: bought WSP's London office on Chancery Lane.
-- **Illustrative first move:** Hamburg network intro. Lead on investment, where its London buying sits.
+- **Illustrative first move:** Explore whether an introduction is possible.
 
 | Evidence | Score | Sources |
 |---|---|---|
 | Segment | 2 | [property-magazine.eu](https://www.property-magazine.eu/branchenbuch/hih-invest-real-estate-uk-ltd-847.html) |
 | Size | 2 | [cash-online.de](https://www.cash-online.de/a/hih-invest-steigert-institutionelles-geschaeft-deutlich-670326/) |
-| UK deal flow | 1 | [konii.de](https://www.konii.de/?p=204303) |
+| UK deal flow | 1 | [konii.de](https://www.konii.de/news/hih-kauft-buero-und-geschaeftshaus-in-londoner-midtown/) |
 | Operating breadth | 3 | [iz.jobs](https://iz.jobs/?p=100886) |
 | Trigger: event | 0 | unverified |
-| Trigger: active capital | 1 | [konii.de](https://www.konii.de/?p=204303) |
+| Trigger: active capital | 1 | [konii.de](https://www.konii.de/news/hih-kauft-buero-und-geschaeftshaus-in-londoner-midtown/) |
 | Trigger: data hire | 0 | unverified |
 | Warm path | 3 | [costar.com](https://www.costar.com/article/833423532/german-investor-buys-wsps-london-headquarters) |
-| First move | text | [konii.de](https://www.konii.de/?p=204303) |
+| First move | text | [konii.de](https://www.konii.de/news/hih-kauft-buero-und-geschaeftshaus-in-londoner-midtown/) |
 
 ### 10. Clearbell Capital (56.7)
 
 - **Fit assessment:** Recent UK acquisitions include small industrial lots.
-- **Recorded trigger:** May 2026: its largest deal yet, plus a £116m refinancing.
+- **Recorded trigger:** April 2026: the Clearbell–Deva JV closed its largest deal to date (announced 1 May).
 - **Illustrative first move:** Rob West, managing partner. Ask how the team reviews information memoranda and rent rolls.
 
 | Evidence | Score | Sources |

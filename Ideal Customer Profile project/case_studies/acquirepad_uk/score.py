@@ -14,7 +14,7 @@ import json
 import os
 import re
 from datetime import date
-from urllib.parse import urlparse
+from urllib.parse import urlparse, urlsplit
 
 from dateutil.relativedelta import relativedelta
 
@@ -53,6 +53,9 @@ TRIGGER_PARTS = {
 TEXT_FACTS = ["first_move", "systems"]
 HOST_LABEL = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?")
 HOST_TLD = re.compile(r"[a-z]{2,63}|xn--[a-z0-9-]+")
+URL_COMPONENT_CHAR = r"[A-Za-z0-9._~!$&'()*+,;=:@/-]|%[A-Fa-f0-9]{2}"
+URL_PATH = re.compile(rf"(?:{URL_COMPONENT_CHAR})*")
+URL_QUERY_OR_FRAGMENT = re.compile(rf"(?:{URL_COMPONENT_CHAR}|\?)*")
 
 
 def read_snapshot_date():
@@ -102,10 +105,10 @@ def evidence_items(row, weights=WEIGHTS):
 
 
 def is_source_url(url):
-    if any(char.isspace() for char in url):
+    if any(char.isspace() or ord(char) < 32 or ord(char) == 127 for char in url):
         return False
     try:
-        parsed = urlparse(url)
+        parsed = urlsplit(url)
         if parsed.scheme not in {"http", "https"} or not parsed.hostname or "@" in parsed.netloc:
             return False
         if ":" in parsed.netloc and parsed.port is None:
@@ -118,6 +121,9 @@ def is_source_url(url):
         len(hostname) <= 253 and len(labels) >= 2
         and all(HOST_LABEL.fullmatch(label) for label in labels)
         and bool(HOST_TLD.fullmatch(labels[-1]))
+        and bool(URL_PATH.fullmatch(parsed.path))
+        and bool(URL_QUERY_OR_FRAGMENT.fullmatch(parsed.query))
+        and bool(URL_QUERY_OR_FRAGMENT.fullmatch(parsed.fragment))
     )
 
 

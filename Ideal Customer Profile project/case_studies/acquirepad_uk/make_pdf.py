@@ -41,9 +41,9 @@ GREY = colors.HexColor("#555555")
 RULE = colors.HexColor("#bbbbbb")
 
 
-def method_text(firm_count):
+def method_text(firm_count, shortlist_count):
     return (
-        f"UK commercial property shortlist: {firm_count} candidates scored on {len(WEIGHTS)} dimensions. "
+        f"{firm_count} candidates scored; {shortlist_count} shortlisted. Scores use {len(WEIGHTS)} dimensions. "
         "Fit notes are analyst assessments; first moves are illustrative."
     )
 
@@ -147,7 +147,7 @@ def main(argv=None):
         leftMargin=MARGIN, rightMargin=MARGIN, topMargin=MARGIN, bottomMargin=MARGIN + 8 * mm,
         title=TITLE, author="Keet Lee",
     )
-    method = Paragraph(method_text(len(ranked)), st["method"])
+    method = Paragraph(method_text(len(ranked), len(rows)), st["method"])
     # Measure at the width the frame actually prints: SimpleDocTemplate pads it 6pt each side.
     _, height = method.wrap(A4[0] - 2 * MARGIN - 12, A4[1])
     lines = round(height / st["method"].leading)
