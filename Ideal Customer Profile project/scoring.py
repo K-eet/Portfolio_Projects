@@ -117,7 +117,7 @@ def commercial_substance(accounts_category, mortgages_outstanding,
 
     Combines two proxies, because the free dataset publishes no turnover or
     headcount: the statutory accounts category as a size ladder, and the count
-    of outstanding mortgage charges as a live-development-finance signal.
+    of outstanding registered charges as a financing proxy, not as a site count.
 
     An unrecognised or missing accounts category scores zero on the size half
     rather than raising — the register carries a long tail of rare categories,

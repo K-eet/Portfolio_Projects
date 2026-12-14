@@ -121,12 +121,8 @@ ACCOUNT_SIZE_SCORE = {
 #
 #    But this is not a credit assessment. The question here is "is this company
 #    worth an hour of a salesperson's time", not "will this company repay a
-#    loan", and charges point in opposite directions for those two questions.
-#    Development finance is how property development is funded: each live charge
-#    roughly corresponds to a site currently being built. A developer with five
-#    live charges is a worse credit risk and a better prospect, and both of
-#    those are true at once. A developer with none is usually dormant, tiny, or
-#    holding land it is not developing.
+#    loan". Outstanding charges may indicate development finance, but cannot
+#    identify a particular use of the funds or count active projects.
 #
 #    The cost of the inversion, stated plainly: an over-leveraged developer
 #    heading for administration looks identical to a busy one on this signal.
@@ -135,13 +131,11 @@ ACCOUNT_SIZE_SCORE = {
 #    is not a qualification decision, and it should not be used as one where the
 #    vendor carries payment risk.
 #
-#    Saturating at three: the difference between one site and three is
-#    commercially large, between forty and forty-three is not.
+#    Saturating at three avoids rewarding ever-higher charge counts.
 CHARGES_SATURATION = 3.0
 
-# Within the substance component, size carries more than finance activity: a
-# large developer with no live charges is still a buyer, while a micro-entity
-# with three charges is usually a special-purpose vehicle holding one site.
+# Within the substance component, accounts category is weighted more heavily
+# than outstanding charges.
 SUBSTANCE_SIZE_SHARE = 0.65
 
 # ---------------------------------------------------------------------------

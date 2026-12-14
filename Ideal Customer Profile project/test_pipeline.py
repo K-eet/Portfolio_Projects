@@ -4,6 +4,7 @@ Unit tests for pipeline.py — date parsing and the end-to-end ranking, checked
 on a small hand-built segment where the right answer is arguable in words.
 """
 
+import json
 from datetime import date
 from pathlib import Path
 
@@ -129,7 +130,9 @@ def test_app_score_and_rank_match_pipeline_export(tmp_path, monkeypatch, legacy_
         segment.assign(**{"RegAddress.AddressLine1": segment["CompanyNumber"]}), AS_OF,
     ))
     if legacy_csv:
-        exported = ranked.drop(columns="Rank").round({"LifecycleFit": 3, "CommercialSubstance": 3})
+        exported = ranked.drop(columns=[
+            "Rank", "GroupID", "GroupMemberCompanyNumbers", "LinkageConfidence",
+        ]).round({"LifecycleFit": 3, "CommercialSubstance": 3})
         assert not rank_accounts(exported)["Score"].equals(ranked["Score"])
     else:
         exported = ranked.iloc[::-1]
@@ -238,11 +241,57 @@ def test_collapse_keeps_the_best_scoring_sibling_and_counts_the_family():
     assert "SOLO DEVELOPMENTS LTD" in names
     assert len(accounts) == 2
 
-def test_collapse_reports_family_size_as_a_selling_signal():
-    # Twelve SPVs means twelve live schemes — the count is the email's hook,
-    # not a duplicate to be silently discarded.
+def test_collapse_reports_count_of_matched_legal_entities():
     spvs = [_company(f"PEARL SITE {i} LIMITED", str(i), DEVELOPER, "01/03/2020")
             for i in range(12)]
     accounts = collapse_corporate_groups(score_segment(pd.DataFrame(spvs), AS_OF))
     assert len(accounts) == 1
     assert accounts.iloc[0]["GroupCompanies"] == 12
+
+
+def test_group_linkage_preserves_member_strings_and_holds_when_representative_changes():
+    segment = pd.DataFrame([
+        _company("PEARL A", "00000002", DEVELOPER, "01/03/2020"),
+        _company("pearl B", "SC000001", DEVELOPER, "01/03/2020"),
+    ])
+    segment.loc[1, "RegAddress.PostCode"] = "sw1a1aa"
+    scored = score_segment(segment, AS_OF)
+    first = collapse_corporate_groups(scored).iloc[0]
+    scored.loc[scored["CompanyNumber"] == "SC000001", "Score"] = 100
+    second = collapse_corporate_groups(scored.iloc[::-1]).iloc[0]
+
+    assert first["CompanyNumber"] == "00000002"
+    assert second["CompanyNumber"] == "SC000001"
+    assert first["GroupID"] and first["GroupID"] == second["GroupID"]
+    assert second["LinkageConfidence"] == "heuristic"
+    assert json.loads(second["GroupMemberCompanyNumbers"]) == ["00000002", "SC000001"]
+
+
+@pytest.mark.parametrize("missing", [None, "", float("nan")])
+def test_missing_address_does_not_link_unrelated_entities(missing):
+    segment = pd.DataFrame([
+        _company("PEARL A", "00000002", DEVELOPER, "01/03/2020"),
+        _company("PEARL B", "00000001", DEVELOPER, "01/03/2020"),
+    ])
+    segment["RegAddress.AddressLine1"] = missing
+    accounts = collapse_corporate_groups(score_segment(segment, AS_OF))
+    assert accounts["LinkageConfidence"].tolist() == ["not_linked", "not_linked"]
+    assert accounts["GroupID"].isna().all()
+    assert accounts["GroupMemberCompanyNumbers"].map(json.loads).tolist() == [["00000001"], ["00000002"]]
+
+
+def test_app_describes_groups_and_charges_without_inferring_sites(tmp_path, monkeypatch):
+    segment = pd.DataFrame([
+        _company("PEARL A", "00000001", DEVELOPER, "01/03/2020"),
+        _company("PEARL B", "00000002", DEVELOPER, "01/03/2020"),
+    ])
+    collapse_corporate_groups(score_segment(segment, AS_OF)).to_csv(
+        tmp_path / "scored_segment.csv", index=False,
+    )
+    monkeypatch.setattr(config, "OUTPUT_DIR", str(tmp_path))
+
+    app = AppTest.from_file(str(Path(__file__).with_name("app.py"))).run()
+    assert not app.exception
+    assert any("not common ownership" in item.value for item in app.markdown)
+    assert any("do not identify active sites" in item.value for item in app.markdown)
+    assert any("00000001" in item.value and "00000002" in item.value for item in app.caption)

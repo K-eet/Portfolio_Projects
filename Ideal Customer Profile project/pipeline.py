@@ -9,6 +9,8 @@ five-second re-run, while re-filtering means re-reading two gigabytes.
 Usage:  python pipeline.py
 """
 
+import hashlib
+import json
 import os
 from datetime import date, datetime
 
@@ -67,7 +69,7 @@ def score_segment(segment, as_of):
 
         rows.append({
             "CompanyName": company["CompanyName"],
-            "CompanyNumber": company["CompanyNumber"],
+            "CompanyNumber": str(company["CompanyNumber"]),
             "AddressLine1": company.get("RegAddress.AddressLine1"),
             "Postcode": company.get("RegAddress.PostCode"),
             "PostTown": company.get("RegAddress.PostTown"),
@@ -75,8 +77,6 @@ def score_segment(segment, as_of):
             "AgeYears": round(age, 1),
             "PrimarySIC": company.get("SICCode.SicText_1"),
             "AccountsCategory": company.get("Accounts.AccountCategory"),
-            # Carried as context for the email, not scored — outstanding
-            # charges on a developer are development finance, i.e. live sites.
             "MortgageCharges": company.get("Mortgages.NumMortCharges"),
             "MortgagesOutstanding": company.get("Mortgages.NumMortOutstanding"),
             "IndustryFit": fit,
@@ -107,46 +107,42 @@ def sort_by_score(accounts):
 
 
 def group_key(name, address_line_1, postcode):
-    """Identify companies that are almost certainly the same developer.
-
-    Large developers incorporate one company per scheme — PEARL MK 340,
-    PEARL LUTTERWORTH 4400, URBAN&CIVIC CORBY — all registered at the head
-    office. These are special-purpose vehicles. You cannot sell to an SPV; the
-    software decision sits with the parent, so five sibling SPVs in a top-25
-    waste a salesperson's morning as surely as five dormant shells would.
-
-    The key is (first word of the name, registered address). Address alone is
-    not enough: company formation agents and accountants act as the registered
-    office for thousands of unrelated companies, and collapsing those would
-    merge genuinely distinct prospects. Requiring a shared name stem as well
-    keeps the false-merge rate low at the cost of missing SPV families that
-    are named inconsistently — the safer direction to err in.
-    """
-    stem = str(name or "").strip().upper().split()
-    stem = stem[0] if stem else ""
-    address = f"{str(address_line_1 or '').strip().upper()}|{str(postcode or '').strip().upper()}"
-    return (stem, address)
+    """Return the heuristic linkage key, or None when any input is missing."""
+    parts = [str(value).upper().split() if pd.notna(value) else []
+             for value in (name, address_line_1, postcode)]
+    if not all(parts):
+        return None
+    stem, street, postal = parts
+    return stem[0], " ".join(street), "".join(postal)
 
 
 def collapse_corporate_groups(scored):
-    """Reduce each SPV family to its single best-scoring company.
+    """Select a representative legal entity per possible group; keep all IDs."""
+    keyed = scored.sort_values(["Score", "CompanyNumber"], ascending=[False, True]).copy()
+    clusters = {}
+    for company in keyed.itertuples(index=False):
+        key = group_key(company.CompanyName, company.AddressLine1, company.Postcode)
+        if key is None:
+            key = (company.CompanyNumber,)
+        clusters.setdefault(key, []).append(company.CompanyNumber)
 
-    Adds `GroupCompanies`: how many companies the family contains. That count
-    is not noise to be discarded — a developer running twelve SPVs from one
-    office is running twelve schemes, which makes them a *larger* prospect and
-    gives the opening line of an email something concrete to cite.
-    """
-    keyed = scored.copy()
-    keyed["_key"] = [
-        group_key(row["CompanyName"], row["AddressLine1"], row["Postcode"])
-        for _, row in keyed.iterrows()
-    ]
-    sizes = keyed["_key"].value_counts()
-    # Already sorted by score, so the first row of each group is its best.
-    collapsed = keyed.drop_duplicates("_key", keep="first").copy()
-    collapsed["GroupCompanies"] = collapsed["_key"].map(sizes).astype(int)
+    records = []
+    for key, numbers in clusters.items():
+        members = sorted(set(numbers))
+        linked = len(members) > 1
+        group_id = None
+        if linked:
+            digest = hashlib.sha256(json.dumps(key).encode("utf-8")).hexdigest()
+            group_id = f"name-address-v1:{digest}"
+        records.append((numbers[0], group_id, json.dumps(members),
+                        "heuristic" if linked else "not_linked", len(members)))
+
+    linkage = pd.DataFrame(records, columns=[
+        "CompanyNumber", "GroupID", "GroupMemberCompanyNumbers", "LinkageConfidence", "GroupCompanies",
+    ])
+    collapsed = keyed.drop_duplicates("CompanyNumber").merge(linkage, on="CompanyNumber")
     collapsed["Rank"] = range(1, len(collapsed) + 1)
-    return collapsed.drop(columns="_key").reset_index(drop=True)
+    return collapsed
 
 
 def main():
@@ -165,8 +161,8 @@ def main():
     scored = score_segment(segment, as_of)
 
     accounts = collapse_corporate_groups(scored)
-    print(f"Collapsed {len(scored):,} companies into {len(accounts):,} accounts "
-          f"({len(scored) - len(accounts):,} sibling SPVs folded into parents)")
+    print(f"Ranked {len(accounts):,} representatives from {len(scored):,} legal entities "
+          f"({len(scored) - len(accounts):,} additional heuristic group members)")
 
     full_path = os.path.join(config.OUTPUT_DIR, "scored_segment.csv")
     top_path = os.path.join(config.OUTPUT_DIR, f"top_{config.TOP_N}.csv")
