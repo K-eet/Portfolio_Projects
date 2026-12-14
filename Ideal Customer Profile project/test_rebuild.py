@@ -386,7 +386,12 @@ def test_prune_old_generations_preserves_newer_live_manifest(tmp_path):
         str(manifest_path),
     )
 
-    rebuild._prune_old_generations(str(out_dir), "2026-12-13-bbbb2222", manifest_path=str(manifest_path))
+    rebuild._prune_old_generations(
+        str(out_dir),
+        "2026-12-13-bbbb2222",
+        manifest_path=str(manifest_path),
+        retain=1,
+    )
 
     assert not old_gen.exists()
     assert mine_gen.exists()
@@ -432,3 +437,135 @@ def test_validate_only_fails_when_previous_manifest_is_missing(tmp_path, monkeyp
 
     with pytest.raises(FileNotFoundError, match="Previous manifest not found"):
         rebuild.main(["--validate-only", "--previous-manifest", str(tmp_path / "missing.json")])
+
+
+def test_skip_if_unchanged_repairs_stale_flat_mirrors_after_interrupted_copy(tmp_path, monkeypatch):
+    session = _FakeSession(_build_sample_zip_bytes(), etag='"etag-v1"')
+    kwargs = _rebuild_kwargs(tmp_path, session)
+    out_dir = tmp_path / "outputs"
+
+    rebuild.rebuild(snapshot_date="2026-12-13", **kwargs)
+    assert "DÔME DEVELOPMENTS LTD" in (out_dir / "top_25.csv").read_text(encoding="utf-8")
+
+    # Publish v2, simulating an interruption right after the pointer switch before mirroring.
+    session.zip_bytes = _zip_from_rows([
+        _make_row("UPDATED DEV LTD", "90000001"),
+        _make_row("UPDATED DEV 2 LTD", "90000002", postcode="W1S 1BJ"),
+        _make_row("MANCHESTER LTD", "90000003", postcode="M1 4BT"),
+    ])
+    session.etag = '"etag-v2"'
+    real_mirror = rebuild._mirror_convenience_artifacts
+
+    def _fail_mirror(*args, **kwargs):
+        raise OSError("simulated crash during flat mirror copy")
+
+    monkeypatch.setattr(rebuild, "_mirror_convenience_artifacts", _fail_mirror)
+    with pytest.raises(OSError, match="simulated crash during flat mirror copy"):
+        rebuild.rebuild(snapshot_date="2026-12-13", **kwargs)
+
+    # Flat mirror is still stale; strict mirror validation catches it.
+    v2_manifest = manifest.load_manifest(kwargs["manifest_path"])
+    with pytest.raises(ValueError, match="does not match active generation"):
+        rebuild.validate_generation(v2_manifest, output_dir=str(out_dir), check_mirrors=True)
+
+    # Next --skip-if-unchanged run repairs the stale flat mirrors before returning.
+    monkeypatch.setattr(rebuild, "_mirror_convenience_artifacts", real_mirror)
+    res = rebuild.rebuild(snapshot_date="2026-12-13", skip_if_unchanged=True, **kwargs)
+    assert res["skipped"] is True
+    assert "UPDATED DEV LTD" in (out_dir / "top_25.csv").read_text(encoding="utf-8")
+    rebuild.validate_generation(v2_manifest, output_dir=str(out_dir), check_mirrors=True)
+
+
+def test_previous_generation_remains_readable_after_new_publish(tmp_path):
+    session = _FakeSession(_build_sample_zip_bytes(), etag='"etag-gen1"')
+    kwargs = _rebuild_kwargs(tmp_path, session)
+
+    rebuild.rebuild(snapshot_date="2026-12-13", **kwargs)
+    pub1, paths1 = manifest.load_published_generation(kwargs["manifest_path"])
+    pinned_scored_csv = paths1["scored_csv"]
+
+    # Publish a second generation; the reader that pinned generation 1 must still succeed.
+    session.zip_bytes = _zip_from_rows([
+        _make_row("SECOND GEN LTD", "90000002"),
+        _make_row("SECOND GEN 2 LTD", "90000003", postcode="W1S 1BJ"),
+        _make_row("MANCHESTER LTD", "90000004", postcode="M1 4BT"),
+    ])
+    session.etag = '"etag-gen2"'
+    rebuild.rebuild(snapshot_date="2026-12-13", **kwargs)
+
+    pub2, _ = manifest.load_published_generation(kwargs["manifest_path"])
+    assert pub2["generation"] != pub1["generation"]
+    assert os.path.isfile(pinned_scored_csv)
+    assert list(pd.read_csv(pinned_scored_csv)["CompanyName"]) == ["DÔME DEVELOPMENTS LTD"]
+
+
+def test_concurrent_rebuilds_do_not_mix_november_rows_into_december_manifest(tmp_path, monkeypatch):
+    dec_zip = _zip_from_rows([_make_row("A DEV LTD", "50000001", postcode="W1S 1BJ")])
+    nov_zip = _zip_from_rows([_make_row("B DEV LTD", "50000002", postcode="SW6 5BP")])
+
+    dec_session = _FakeSession(dec_zip, etag='"etag-dec-A"')
+    nov_session = _FakeSession(nov_zip, etag='"etag-nov-B"')
+    dec_kwargs = _rebuild_kwargs(tmp_path, dec_session)
+    nov_kwargs = _rebuild_kwargs(tmp_path, nov_session)
+
+    real_pipeline_run = pipeline.run
+    interleaved = {"done": False}
+
+    def _interleaving_pipeline_run(*args, **kwargs):
+        if not interleaved["done"]:
+            interleaved["done"] = True
+            rebuild.rebuild(snapshot_date="2026-11-01", **nov_kwargs)
+        return real_pipeline_run(*args, **kwargs)
+
+    monkeypatch.setattr(pipeline, "run", _interleaving_pipeline_run)
+
+    dec_result = rebuild.rebuild(snapshot_date="2026-12-13", **dec_kwargs)
+    dec_manifest = dec_result["manifest"]
+    assert dec_manifest["snapshot_date"] == "2026-12-13"
+    assert dec_manifest["source_etag"] == '"etag-dec-A"'
+    dec_scored_csv = os.path.join(
+        dec_kwargs["output_dir"], dec_manifest["artifacts"]["scored_csv"]["path"]
+    )
+    assert list(pd.read_csv(dec_scored_csv)["CompanyName"]) == ["A DEV LTD"]
+
+
+def test_validate_generation_rejects_wrong_top_rows_and_mismatched_distinct_scores(tmp_path):
+    session = _FakeSession(_build_multi_account_zip_bytes(3), etag='"etag-3"')
+    kwargs = _rebuild_kwargs(tmp_path, session)
+    out_dir = tmp_path / "outputs"
+
+    res = rebuild.rebuild(snapshot_date="2026-12-13", **kwargs)
+    pub = dict(res["manifest"])
+    top_path = out_dir / pub["artifacts"]["top_csv"]["path"]
+
+    # Tamper with top_25.csv (same row count, wrong company) and update its manifest hash/size.
+    top_df = pd.read_csv(top_path, dtype=str)
+    top_df.loc[0, "CompanyName"] = "WRONG COMPANY LTD"
+    top_df.to_csv(top_path, index=False)
+    tampered = dict(pub)
+    tampered["artifacts"] = dict(pub["artifacts"])
+    tampered["artifacts"]["top_csv"] = rebuild._artifact_record(str(top_path), str(out_dir))
+
+    with pytest.raises(ValueError, match="Top-N CSV rows do not match"):
+        rebuild.validate_generation(tampered, output_dir=str(out_dir))
+
+    # Restore valid top_25.csv, then tamper with distinct_scores in manifest.
+    scored_path = out_dir / pub["artifacts"]["scored_csv"]["path"]
+    pd.read_csv(scored_path, dtype=str).head(3).to_csv(top_path, index=False)
+    bad_scores = dict(pub)
+    bad_scores["counts"] = {**pub["counts"], "distinct_scores": 999}
+    with pytest.raises(ValueError, match="distinct_scores"):
+        rebuild.validate_generation(bad_scores, output_dir=str(out_dir))
+
+
+def test_validate_generation_fails_closed_on_malformed_previous_manifest(tmp_path):
+    session = _FakeSession(_zip_from_rows([_make_row("ONE CO LTD", "40000001")]), etag='"etag-1"')
+    kwargs = _rebuild_kwargs(tmp_path, session)
+    res = rebuild.rebuild(snapshot_date="2026-12-13", **kwargs)
+
+    with pytest.raises(ValueError, match="Previous baseline manifest"):
+        rebuild.validate_generation(
+            res["manifest"],
+            output_dir=kwargs["output_dir"],
+            previous_manifest={"counts": {}},
+        )
