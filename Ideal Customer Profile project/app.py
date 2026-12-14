@@ -218,9 +218,8 @@ with left:
         "Score (0–1)": [row[col] for col, _ in COMPONENTS.values()],
         "Weight": [weights[k] for k in COMPONENTS],
     })
-    breakdown["Approx. points"] = (breakdown["Score (0–1)"] * breakdown["Weight"]).round(1)
-    breakdown["Weight"] = breakdown["Weight"].round(1)
-    st.dataframe(breakdown, hide_index=True, width="stretch")
+    breakdown["Approx. points"] = breakdown["Score (0–1)"] * breakdown["Weight"]
+    st.dataframe(breakdown.round({"Weight": 1, "Approx. points": 1}), hide_index=True, width="stretch")
     st.caption("Approximate contributions may not add up to the total: each is rounded, "
                "and the historical export also rounds component scores.")
     st.caption(f"{row['Score']:.1f} points in total — rank {row['Rank']:,} of {len(ranked):,}.")

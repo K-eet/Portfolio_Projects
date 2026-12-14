@@ -95,11 +95,15 @@ def rank_accounts(accounts, weights=None):
         accounts["CommercialSubstance"], accounts["FilingHealth"],
         weights=weights,
     ).map(lambda score: round(float(score), 1))
-    ranked = accounts.assign(Score=scores).sort_values(
-        ["Score", "CompanyNumber"], ascending=[False, True], ignore_index=True,
-    )
+    ranked = sort_by_score(accounts.assign(Score=scores))
     ranked["Rank"] = range(1, len(ranked) + 1)
     return ranked
+
+
+def sort_by_score(accounts):
+    return accounts.sort_values(
+        ["Score", "CompanyNumber"], ascending=[False, True], ignore_index=True,
+    )
 
 
 def group_key(name, address_line_1, postcode):
