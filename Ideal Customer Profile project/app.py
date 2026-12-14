@@ -17,6 +17,7 @@ import pandas as pd
 import streamlit as st
 
 import config
+from get_data import postcode_area
 from pipeline import HEURISTIC_LINKAGE, rank_accounts
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -44,10 +45,7 @@ COMPANY_URL = "https://find-and-update.company-information.service.gov.uk/compan
 def load_accounts(path, csv_mtime_ns):
     """Cache a CSV version by path and modification time."""
     accounts = pd.read_csv(path, dtype={"CompanyNumber": str}, float_precision="round_trip")
-    # "SW6 5BP" -> "SW": the postcode area, which is how config defines London.
-    accounts["PostcodeArea"] = (
-        accounts["Postcode"].fillna("").str.upper().str.extract(r"^([A-Z]+)")[0].fillna("")
-    )
+    accounts["PostcodeArea"] = accounts["Postcode"].map(postcode_area)
     accounts["SIC"] = accounts["PrimarySIC"].fillna("None supplied")
     accounts["MortgagesOutstanding"] = pd.to_numeric(
         accounts["MortgagesOutstanding"], errors="coerce").fillna(0).astype(int)

@@ -16,6 +16,7 @@ Usage:  python get_data.py
 """
 
 import os
+import re
 import zipfile
 
 import pandas as pd
@@ -23,6 +24,9 @@ import requests
 
 import config
 from scoring import parse_sic_code
+
+SIC_COLUMNS = ("SICCode.SicText_1", "SICCode.SicText_2",
+               "SICCode.SicText_3", "SICCode.SicText_4")
 
 # 15 of the 55 columns. Naming them explicitly keeps peak memory in the low
 # hundreds of MB rather than several GB, and documents what the score is
@@ -49,6 +53,11 @@ WANTED_COLUMNS = [
 ]
 
 CHUNK_ROWS = 250_000
+POSTCODE_PATTERN = re.compile(
+    r"(?=(?P<area>[A-Z]{1,3})[0-9])"
+    r"(?:GIR0AA|[A-PR-UWYZ](?:[0-9][0-9A-HJKPSTUW]?|[A-HK-Y][0-9][0-9ABEHMNPRVWXY]?)"
+    r"[0-9][ABD-HJLNP-UW-Z]{2})"
+)
 
 
 def download(url, destination):
@@ -75,17 +84,12 @@ def download(url, destination):
 def postcode_area(postcode):
     """The letter prefix of a UK postcode: 'SW1A 1AA' -> 'SW'.
 
-    This is the outward code's alphabetic head, which is what identifies the
-    London postal district group. Returns '' for blanks and malformed values.
+    Ignores spacing and common punctuation before checking the postcode's
+    shape, not whether it exists. Returns '' for blanks and malformed values.
     """
-    text = str(postcode or "").strip().upper()
-    letters = ""
-    for character in text:
-        if character.isalpha():
-            letters += character
-        else:
-            break
-    return letters
+    normalized = re.sub(r"[\s.,]+", "", str(postcode).upper())
+    match = POSTCODE_PATTERN.fullmatch(normalized)
+    return match["area"] if match else ""
 
 
 def is_in_segment(row):
@@ -103,8 +107,7 @@ def is_in_segment(row):
     if postcode_area(row["RegAddress.PostCode"]) not in config.LONDON_POSTCODE_AREAS:
         return False
 
-    for column in ("SICCode.SicText_1", "SICCode.SicText_2",
-                   "SICCode.SicText_3", "SICCode.SicText_4"):
+    for column in SIC_COLUMNS:
         if parse_sic_code(row[column]) in config.SIC_RELEVANCE:
             return True
     return False
