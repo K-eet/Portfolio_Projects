@@ -50,7 +50,7 @@ WANTED_COLUMNS = [
 ]
 
 CHUNK_ROWS = 250_000
-POSTCODE_PATTERN = re.compile(r"([A-Z]{1,2})[0-9][A-Z0-9]?\s*[0-9][A-Z]{2}")
+POSTCODE_PATTERN = re.compile(r"([A-Z]{1,2})[0-9][A-Z0-9]?[0-9][A-Z]{2}")
 
 
 def download(url, destination):
@@ -77,10 +77,11 @@ def download(url, destination):
 def postcode_area(postcode):
     """The letter prefix of a UK postcode: 'SW1A 1AA' -> 'SW'.
 
-    Checks the postcode's shape, not whether it exists. Returns '' for blanks
-    and malformed values.
+    Ignores spacing and common punctuation before checking the postcode's
+    shape, not whether it exists. Returns '' for blanks and malformed values.
     """
-    match = POSTCODE_PATTERN.fullmatch(str(postcode).strip().upper())
+    normalized = re.sub(r"[\s.,]+", "", str(postcode).upper())
+    match = POSTCODE_PATTERN.fullmatch(normalized)
     return match[1] if match else ""
 
 

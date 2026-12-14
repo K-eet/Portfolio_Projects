@@ -131,6 +131,16 @@ def test_postcode_area_requires_a_complete_postcode():
     assert postcode_area("SW") == ""
     assert postcode_area(" sw1a1aa ") == "SW"
 
+@pytest.mark.parametrize(("postcode", "area"), [
+    ("SW6 5AZ. ", "SW"),
+    ("E5, 9ND", "E"),
+    ("E6 3 DS", "E"),
+    ("EC2N4 AH", "EC"),
+    ("SW. ", ""),
+])
+def test_postcode_area_normalizes_register_formatting(postcode, area):
+    assert postcode_area(postcode) == area
+
 def test_component_columns_are_preserved_for_inspection():
     # A score a salesperson cannot decompose is a score they will not trust.
     segment = pd.DataFrame([_company("Ideal Ltd", "111", DEVELOPER, "01/03/2020")])
