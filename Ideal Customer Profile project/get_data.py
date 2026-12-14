@@ -53,7 +53,11 @@ WANTED_COLUMNS = [
 ]
 
 CHUNK_ROWS = 250_000
-POSTCODE_PATTERN = re.compile(r"([A-Z]{1,2})[0-9][A-Z0-9]?[0-9][A-Z]{2}")
+POSTCODE_PATTERN = re.compile(
+    r"(?=(?P<area>[A-Z]{1,3})[0-9])"
+    r"(?:GIR0AA|[A-PR-UWYZ](?:[0-9][0-9A-HJKPSTUW]?|[A-HK-Y][0-9][0-9ABEHMNPRVWXY]?)"
+    r"[0-9][ABD-HJLNP-UW-Z]{2})"
+)
 
 
 def download(url, destination):
@@ -85,7 +89,7 @@ def postcode_area(postcode):
     """
     normalized = re.sub(r"[\s.,]+", "", str(postcode).upper())
     match = POSTCODE_PATTERN.fullmatch(normalized)
-    return match[1] if match else ""
+    return match["area"] if match else ""
 
 
 def is_in_segment(row):

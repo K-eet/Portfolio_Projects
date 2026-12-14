@@ -16,7 +16,7 @@ from streamlit.testing.v1 import AppTest
 
 import config
 import pipeline
-from get_data import postcode_area
+from get_data import is_in_segment, postcode_area
 from pipeline import (parse_uk_date, score_segment,
                       group_key, collapse_corporate_groups, rank_accounts)
 
@@ -140,6 +140,15 @@ def test_postcode_area_requires_a_complete_postcode():
 ])
 def test_postcode_area_normalizes_register_formatting(postcode, area):
     assert postcode_area(postcode) == area
+
+@pytest.mark.parametrize("postcode", ["SW1 1CI", "W1Y 3FA", "SE1O 8EX"])
+def test_segment_rejects_disallowed_postcode_letters(postcode):
+    company = _company("Example Ltd", "111", DEVELOPER, "01/03/2020")
+    company["CompanyStatus"] = "Active"
+    assert is_in_segment(company)
+
+    company["RegAddress.PostCode"] = postcode
+    assert not is_in_segment(company)
 
 def test_component_columns_are_preserved_for_inspection():
     # A score a salesperson cannot decompose is a score they will not trust.

@@ -65,6 +65,10 @@ At default weights the app preserves the committed export's scores and pipeline 
 historical ties. New rebuilds and app reweighting break ties in the one-decimal score by company
 number, in ascending order.
 
+Eleven rows in the committed historical ranking have postcodes that do not pass the current UK
+syntax check. They remain ranked in the app but are not shown when an area filter is selected.
+New rebuilds exclude such rows at the segment gate. Syntax checks do not verify that an address exists.
+
 ## Two problems I found in the output
 
 **4,401 companies tied at exactly 100.** The first version scored industry, lifecycle and filing
