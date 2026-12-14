@@ -2,17 +2,8 @@
 
 Four end-to-end projects, each taking a question from raw data to a decision someone could act on.
 
-**[Ideal Customer Profile project](Ideal%20Customer%20Profile%20project/)** — Which UK property developers should a sales team call
-first? An ideal-customer-profile and target-account model over the Companies House public register:
-5.7 million companies narrowed to a segment, ranked by a transparent four-component score, and ending
-in three outbound emails that each cite a specific fact about the company they are addressed to.
-**136,542 sellable accounts ranked, with 19,565 sibling SPVs folded into their parent developers.**
-*Python, pandas, 42 tests, and an interactive Streamlit app you can run locally.*
-- **Case study: [Acquirepad UK target accounts](Ideal%20Customer%20Profile%20project/case_studies/acquirepad_uk/).**
-  The same method applied by hand: 27 buyers of UK commercial property researched for a Berlin
-  proptech entering the UK. Every score above zero carries a source, and each firm on the
-  [one-page list](Ideal%20Customer%20Profile%20project/case_studies/acquirepad_uk/outputs/acquirepad_uk_targets.pdf)
-  has a first move.
+**[SiteSignal](https://github.com/K-eet/SiteSignal)** — The Ideal Customer Profile project moved
+to its own repository. It ranks UK property developers using the Companies House public register.
 
 **[Ecommerce Data Analytics](Ecommerce%20Data%20Analytics/)** — Is it worth paying to keep a customer?
 ETL pipeline design, customer lifetime value modelling and churn analysis on transactional retail data,
