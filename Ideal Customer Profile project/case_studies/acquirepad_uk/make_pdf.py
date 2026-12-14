@@ -8,8 +8,10 @@ printed, and it must stay on a single A4 page. The script fails if it does not.
 Usage:  python make_pdf.py
 """
 
+import argparse
 import csv
 import os
+from xml.sax.saxutils import escape
 
 from reportlab.lib import colors
 from reportlab.lib.enums import TA_LEFT
@@ -18,46 +20,47 @@ from reportlab.lib.styles import ParagraphStyle
 from reportlab.lib.units import mm
 from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
 
+from score import PAGE_TOP_N as TOP_N, RANKED_CSV, WEIGHTS, read_snapshot_date
+
 HERE = os.path.dirname(os.path.abspath(__file__))
-RANKED_CSV = os.path.join(HERE, "outputs", "ranked.csv")
 PDF_PATH = os.path.join(HERE, "outputs", "acquirepad_uk_targets.pdf")
 
-# The cut must not split a tie. make_pdf checks this before drawing anything.
-from score import PAGE_TOP_N as TOP_N
 METHOD_MAX_LINES = 2
 
 TITLE = "Acquirepad UK: first target accounts"
-METHOD = (
-    "Acquirepad is the AI-native operating system and data layer for the real estate industry. "
-    "27 buyers of UK commercial property scored on six dimensions, led by recent UK triggers."
-)
-PLAYS_HEAD = "Where I'd start"
-PLAYS = [
-    "<b>UK firms with new capital.</b> Martley, NewRiver, Chancerygate and Focus Industrial have a new "
-    "fund, partner, owner or platform this year, so their systems are being chosen now.",
-    "<b>UK managers buying often.</b> Clearbell and Greenridge do frequent small deals, each with its "
-    "own IM and rent roll.",
-    "<b>Continental buyers of small UK lots.</b> Edmond de Rothschild, Iroko, Corum and Remake. "
-    "Many agent IMs per deal, small UK teams. Advenis, a French customer, is the reference.",
-    "<b>First 30 days:</b> follow up every UK lead from London, contact the top 15 "
-    "with a tailored note, and report weekly on any conversions.",
-]
-# Shown below the table: not targets, but the fastest UK wins may come from accounts already won.
-CUSTOMERS_NOTE = (
-    "<b>Not on the list: existing customers.</b> Hines bought three UK retail parks in September 2026. "
-    "Advenis launched its Eden SCPI with the UK as a target market. Both are expansion accounts."
+PLAY_CRITERIA = (
+    ("Recorded trigger event (score 1+)", "trigger_event", 1),
+    ("UK deal flow (score 2+)", "score_deal_flow", 2),
+    ("Warm-path evidence (score 2+)", "score_warm_path", 2),
 )
 REPO_URL = ("https://github.com/K-eet/Portfolio_Projects/tree/main/"
             "Ideal%20Customer%20Profile%20project/case_studies/acquirepad_uk")
-# Shown in full so a printed copy still leads to the case study, not the repo root.
-REPO_TEXT = ("github.com/K-eet/Portfolio_Projects/tree/main/"
-             "Ideal%20Customer%20Profile%20project/case_studies/acquirepad_uk")
-FOOTER = (f"Keet Lee  |  MSc Applied AI for Business, Henley Business School  |  Research date 19 October 2026<br/>"
-          f"Full scoring and sources: <link href='{REPO_URL}' color='#1a4fa0'>{REPO_TEXT}</link>")
 
 MARGIN = 14 * mm
 GREY = colors.HexColor("#555555")
 RULE = colors.HexColor("#bbbbbb")
+
+
+def method_text(firm_count, shortlist_count):
+    return (
+        f"{firm_count} candidates scored; {shortlist_count} shortlisted. Scores use {len(WEIGHTS)} dimensions. "
+        "Fit notes are analyst assessments; first moves are illustrative."
+    )
+
+
+def suggested_plays(rows):
+    for label, field, threshold in PLAY_CRITERIA:
+        firms = [escape(row["firm"]) for row in rows if int(row[field]) >= threshold]
+        if firms:
+            yield f"<b>{label}:</b> {', '.join(firms[:3])}."
+
+
+def footer_text(research_date):
+    return (
+        f"Keet Lee  |  Research snapshot: {research_date.isoformat()}<br/>"
+        f"Full scoring and sources: <link href='{REPO_URL}' color='#1a4fa0'>"
+        f"{REPO_URL.removeprefix('https://')}</link>"
+    )
 
 
 def styles():
@@ -79,11 +82,6 @@ def styles():
     }
 
 
-def short_trigger(text):
-    """The CSV records 'None found ... (unverified)' in full. On the page, say it briefly."""
-    return "None found (unverified)" if text.startswith("None") else text
-
-
 def check_cut(rows, top_n):
     """Refuse a cut that separates two firms with the same total."""
     if len(rows) > top_n and rows[top_n - 1]["total_score"] == rows[top_n]["total_score"]:
@@ -91,15 +89,15 @@ def check_cut(rows, top_n):
 
 
 def build_table(rows, st):
-    header = ["#", "Firm", "Why it fits", "Trigger", "First move"]
+    header = ["#", "Firm", "Fit assessment", "Recorded trigger", "Illustrative first move"]
     data = [[Paragraph(h, st["head"]) for h in header]]
     for row in rows:
         data.append([
             Paragraph(row["rank"], st["cell"]),
-            Paragraph(row["firm"], st["firm"]),
-            Paragraph(row["why_fit"], st["cell"]),
-            Paragraph(short_trigger(row["trigger"]), st["cell"]),
-            Paragraph(row["first_move"], st["cell"]),
+            Paragraph(escape(row["firm"]), st["firm"]),
+            Paragraph(escape(row["why_fit"]), st["cell"]),
+            Paragraph(escape(row["trigger"]), st["cell"]),
+            Paragraph(escape(row["first_move"]), st["cell"]),
         ])
 
     width = A4[0] - 2 * MARGIN
@@ -120,11 +118,16 @@ def build_table(rows, st):
     return table
 
 
-def main():
+def main(argv=None):
+    argparse.ArgumentParser(description=__doc__).parse_args(argv)
+
     if not os.path.exists(RANKED_CSV):
         raise SystemExit(f"{RANKED_CSV} not found. Run `python score.py` first.")
     with open(RANKED_CSV, newline="", encoding="utf-8") as fh:
         ranked = list(csv.DictReader(fh))
+    snapshot_date = read_snapshot_date()
+    if any(row.get("research_date") != snapshot_date.isoformat() for row in ranked):
+        raise SystemExit("Ranked CSV does not match the research snapshot. Run `python score.py` first.")
     check_cut(ranked, TOP_N)
     rows = ranked[:TOP_N]
 
@@ -134,7 +137,7 @@ def main():
     def footer(canvas, doc):
         pages.append(doc.page)
         canvas.saveState()
-        p = Paragraph(FOOTER, st["footer"])
+        p = Paragraph(footer_text(snapshot_date), st["footer"])
         _, h = p.wrap(A4[0] - 2 * MARGIN, MARGIN)
         p.drawOn(canvas, MARGIN, MARGIN - h - 1 * mm)
         canvas.restoreState()
@@ -144,7 +147,7 @@ def main():
         leftMargin=MARGIN, rightMargin=MARGIN, topMargin=MARGIN, bottomMargin=MARGIN + 8 * mm,
         title=TITLE, author="Keet Lee",
     )
-    method = Paragraph(METHOD, st["method"])
+    method = Paragraph(method_text(len(ranked), len(rows)), st["method"])
     # Measure at the width the frame actually prints: SimpleDocTemplate pads it 6pt each side.
     _, height = method.wrap(A4[0] - 2 * MARGIN - 12, A4[1])
     lines = round(height / st["method"].leading)
@@ -156,12 +159,11 @@ def main():
         Spacer(1, 2 * mm),
         method,
         Spacer(1, 3 * mm),
-        Paragraph(PLAYS_HEAD, st["section"]),
+        Paragraph("Suggested outreach plays (ranked examples)", st["section"]),
         Spacer(1, 1 * mm),
     ]
-    story += [Paragraph(p, st["play"], bulletText="•") for p in PLAYS]
-    story += [Spacer(1, 3 * mm), build_table(rows, st),
-              Spacer(1, 3 * mm), Paragraph(CUSTOMERS_NOTE, st["play"], bulletText="\u2022")]
+    story += [Paragraph(p, st["play"], bulletText="•") for p in suggested_plays(rows)]
+    story += [Spacer(1, 3 * mm), build_table(rows, st)]
     doc.build(story, onFirstPage=footer, onLaterPages=footer)
 
     if len(pages) != 1:
