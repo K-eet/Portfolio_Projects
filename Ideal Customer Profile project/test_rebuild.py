@@ -1,0 +1,434 @@
+"""
+test_rebuild.py
+Offline end-to-end tests for rebuild.py (latest discovery, --snapshot,
+--skip-if-unchanged via ETag and SHA-256, immutable generation atomic pointer
+switch, artifact/volume validation gates, missing/corrupt artifact recovery,
+and standalone pipeline manifest metadata).
+"""
+
+import csv
+import io
+import os
+import zipfile
+
+import pandas as pd
+import pytest
+
+import get_data
+import manifest
+import pipeline
+import rebuild
+
+
+INDEX_HTML = """
+<html><body>
+  <ul><li><a href="BasicCompanyDataAsOneFile-2026-12-13.zip">Latest</a></li></ul>
+</body></html>
+"""
+
+
+def _make_row(
+    name,
+    number,
+    *,
+    postcode="W1S 1BJ",
+    sic="41100 - Development of building projects",
+    inc_date="01/03/2020",
+    category="FULL",
+    charges="3",
+):
+    row = {col: "" for col in get_data.WANTED_COLUMNS}
+    row["CompanyName"] = name
+    row["CompanyNumber"] = number
+    row["RegAddress.AddressLine1"] = "10 Hanover Square"
+    row["RegAddress.PostTown"] = "LONDON"
+    row["RegAddress.PostCode"] = postcode
+    row["CompanyStatus"] = "Active"
+    row["IncorporationDate"] = inc_date
+    row["Accounts.NextDueDate"] = "01/06/2027"
+    row["Accounts.AccountCategory"] = category
+    row["ConfStmtNextDueDate"] = "01/06/2027"
+    row["Mortgages.NumMortCharges"] = charges
+    row["Mortgages.NumMortOutstanding"] = charges
+    row["SICCode.SicText_1"] = sic
+    return [row[col] for col in get_data.WANTED_COLUMNS]
+
+
+def _zip_from_rows(rows, filename="BasicCompanyDataAsOneFile-2026-12-13.csv"):
+    buf = io.StringIO()
+    writer = csv.writer(buf)
+    writer.writerow(get_data.WANTED_COLUMNS)
+    for row in rows:
+        writer.writerow(row)
+    zbuf = io.BytesIO()
+    with zipfile.ZipFile(zbuf, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+        archive.writestr(filename, buf.getvalue().encode("utf-8"))
+    return zbuf.getvalue()
+
+
+def _build_sample_zip_bytes():
+    return _zip_from_rows([
+        _make_row("DÔME DEVELOPMENTS LTD", "10000001"),
+        _make_row("DÔME SITE 2 LTD", "10000002", inc_date="01/03/2021", charges="1"),
+        _make_row("MANCHESTER BUILDERS LTD", "10000003", postcode="M1 4BT"),
+        ["short", "malformed", "row"],
+    ])
+
+
+def _build_multi_account_zip_bytes(count=10):
+    valid_inward = "ABDEFGHJLNPQRSTUWXYZ"
+    rows = [
+        _make_row(
+            f"LONDON DEV {i:02d} LTD",
+            f"2000{i:04d}",
+            postcode=f"SW1A {(i % 9) + 1}A{valid_inward[i % len(valid_inward)]}",
+        )
+        for i in range(1, count + 1)
+    ]
+    return _zip_from_rows(rows)
+
+
+class _FakeResponse:
+    def __init__(self, payload=b"", text="", headers=None, status_code=200):
+        self._payload = payload
+        self.text = text
+        self.headers = headers or {}
+        self.status_code = status_code
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *args):
+        return False
+
+    def raise_for_status(self):
+        if self.status_code >= 400:
+            raise RuntimeError(f"HTTP {self.status_code}")
+
+    def iter_content(self, chunk_size=1024):
+        for i in range(0, len(self._payload), chunk_size):
+            yield self._payload[i:i + chunk_size]
+
+
+class _FakeSession:
+    def __init__(self, zip_bytes, etag='"etag-dec"'):
+        self.zip_bytes = zip_bytes
+        self.etag = etag
+        self.download_calls = 0
+
+    def get(self, url, stream=False, timeout=None):
+        if url.endswith("en_output.html"):
+            return _FakeResponse(text=INDEX_HTML)
+        self.download_calls += 1
+        return _FakeResponse(
+            payload=self.zip_bytes,
+            headers={"Content-Length": str(len(self.zip_bytes)), "ETag": self.etag},
+        )
+
+    def head(self, url, timeout=None, allow_redirects=True):
+        return _FakeResponse(
+            headers={"Content-Length": str(len(self.zip_bytes)), "ETag": self.etag}
+        )
+
+
+def _rebuild_kwargs(tmp_path, session):
+    return dict(
+        raw_dir=str(tmp_path / "data"),
+        segment_csv=str(tmp_path / "data" / "segment.csv"),
+        segment_meta_path=str(tmp_path / "data" / "segment_meta.json"),
+        output_dir=str(tmp_path / "outputs"),
+        manifest_path=str(tmp_path / "outputs" / "manifest.json"),
+        session=session,
+    )
+
+
+def test_rebuild_latest_writes_immutable_generation_and_pointer_manifest(tmp_path):
+    zip_bytes = _build_sample_zip_bytes()
+    session = _FakeSession(zip_bytes)
+
+    result = rebuild.rebuild(
+        snapshot_date=None,
+        skip_if_unchanged=False,
+        **_rebuild_kwargs(tmp_path, session),
+    )
+
+    assert result["skipped"] is False
+    pub, paths = manifest.load_published_generation(str(tmp_path / "outputs" / "manifest.json"))
+    assert pub["schema_version"] == 1
+    assert pub["snapshot_date"] == "2026-12-13"
+    assert pub["scored_as_of"] == "2026-12-13"
+    assert pub["source_file"] == "BasicCompanyDataAsOneFile-2026-12-13.zip"
+    assert pub["source_etag"] == '"etag-dec"'
+    assert pub["generation"].startswith("2026-12-13-")
+    assert pub["counts"] == {
+        "companies_scanned": 3,
+        "bad_rows_skipped": 1,
+        "segment_companies": 2,
+        "scored_companies": 2,
+        "undated_skipped": 0,
+        "groups_collapsed": 1,
+        "accounts_ranked": 1,
+        "distinct_scores": 1,
+    }
+
+    assert os.path.isfile(paths["scored_csv"])
+    assert os.path.isfile(paths["top_csv"])
+    assert os.path.isfile(paths["chart_png"]) and os.path.getsize(paths["chart_png"]) > 1000
+
+    ranked = pd.read_csv(paths["scored_csv"])
+    assert list(ranked["CompanyName"]) == ["DÔME DEVELOPMENTS LTD"]
+    assert int(ranked.iloc[0]["GroupCompanies"]) == 2
+
+
+def test_rebuild_skip_if_unchanged_skips_download_on_matching_etag(tmp_path):
+    session = _FakeSession(_build_sample_zip_bytes(), etag='"etag-same"')
+    kwargs = _rebuild_kwargs(tmp_path, session)
+
+    first = rebuild.rebuild(snapshot_date="2026-12-13", skip_if_unchanged=True, **kwargs)
+    assert first["skipped"] is False
+    assert session.download_calls == 1
+
+    second = rebuild.rebuild(snapshot_date="2026-12-13", skip_if_unchanged=True, **kwargs)
+    assert second["skipped"] is True
+    assert session.download_calls == 1
+
+
+def test_rebuild_skip_if_unchanged_skips_on_matching_sha256_without_etag(tmp_path):
+    session = _FakeSession(_build_sample_zip_bytes(), etag=None)
+    kwargs = _rebuild_kwargs(tmp_path, session)
+
+    first = rebuild.rebuild(snapshot_date="2026-12-13", skip_if_unchanged=True, **kwargs)
+    assert first["skipped"] is False
+
+    second = rebuild.rebuild(snapshot_date="2026-12-13", skip_if_unchanged=True, **kwargs)
+    assert second["skipped"] is True
+
+
+def test_rebuild_skip_if_unchanged_rebuilds_when_artifact_missing_or_corrupted(tmp_path):
+    session = _FakeSession(_build_sample_zip_bytes(), etag='"etag-same"')
+    kwargs = _rebuild_kwargs(tmp_path, session)
+    manifest_path = kwargs["manifest_path"]
+
+    first = rebuild.rebuild(snapshot_date="2026-12-13", skip_if_unchanged=True, **kwargs)
+    assert first["skipped"] is False
+    _, paths = manifest.load_published_generation(manifest_path)
+
+    # Delete the published ranking CSV -> skip must NOT trigger.
+    os.remove(paths["scored_csv"])
+    second = rebuild.rebuild(snapshot_date="2026-12-13", skip_if_unchanged=True, **kwargs)
+    assert second["skipped"] is False
+    _, paths2 = manifest.load_published_generation(manifest_path)
+    assert os.path.isfile(paths2["scored_csv"])
+
+    # Corrupt the published ranking CSV -> skip must NOT trigger even without ETag.
+    session.etag = None
+    with open(paths2["scored_csv"], "wb") as handle:
+        handle.write(b"corrupted-bytes")
+    third = rebuild.rebuild(snapshot_date="2026-12-13", skip_if_unchanged=True, **kwargs)
+    assert third["skipped"] is False
+    _, paths3 = manifest.load_published_generation(manifest_path)
+    assert list(pd.read_csv(paths3["scored_csv"])["CompanyName"]) == ["DÔME DEVELOPMENTS LTD"]
+
+
+def test_rebuild_redownloads_when_remote_etag_changes_for_cached_filename(tmp_path):
+    session = _FakeSession(_build_sample_zip_bytes(), etag='"etag-v1"')
+    kwargs = _rebuild_kwargs(tmp_path, session)
+
+    first = rebuild.rebuild(snapshot_date="2026-12-13", skip_if_unchanged=True, **kwargs)
+    assert first["skipped"] is False
+    assert session.download_calls == 1
+
+    # Simulate Companies House replacing the same-named archive with new bytes & ETag.
+    session.zip_bytes = _zip_from_rows([
+        _make_row("REPLACED ARCHIVE LTD", "99999999", postcode="SW1A 1AA"),
+        _make_row("MANCHESTER 1 LTD", "99999998", postcode="M1 4BT"),
+        _make_row("MANCHESTER 2 LTD", "99999997", postcode="M1 4BT"),
+    ])
+    session.etag = '"etag-v2"'
+
+    second = rebuild.rebuild(snapshot_date="2026-12-13", skip_if_unchanged=True, **kwargs)
+    assert second["skipped"] is False
+    assert session.download_calls == 2
+    assert second["manifest"]["source_etag"] == '"etag-v2"'
+    _, paths = manifest.load_published_generation(kwargs["manifest_path"])
+    assert list(pd.read_csv(paths["scored_csv"])["CompanyName"]) == ["REPLACED ARCHIVE LTD"]
+
+
+def test_rebuild_rejects_empty_and_partial_sources_leaving_prior_generation_intact(tmp_path):
+    session = _FakeSession(_build_multi_account_zip_bytes(10), etag='"etag-10"')
+    kwargs = _rebuild_kwargs(tmp_path, session)
+    manifest_path = kwargs["manifest_path"]
+
+    first = rebuild.rebuild(snapshot_date="2026-12-13", **kwargs)
+    first_gen = first["manifest"]["generation"]
+
+    # 1. Header-only ZIP must raise a clear ValueError (never KeyError: 'Score').
+    session.zip_bytes = _zip_from_rows([])
+    session.etag = '"etag-empty"'
+    with pytest.raises(ValueError, match="0 eligible"):
+        rebuild.rebuild(snapshot_date="2026-12-13", **kwargs)
+    assert manifest.load_manifest(manifest_path)["generation"] == first_gen
+
+    # 2. Valid-but-partial 1-row ZIP must be rejected by the volume plausibility gate.
+    session.zip_bytes = _zip_from_rows([_make_row("ONLY ONE LTD", "30000001")])
+    session.etag = '"etag-partial"'
+    with pytest.raises(ValueError, match="Implausible volume change"):
+        rebuild.rebuild(snapshot_date="2026-12-13", **kwargs)
+    pub, paths = manifest.load_published_generation(manifest_path)
+    assert pub["generation"] == first_gen
+    assert len(pd.read_csv(paths["scored_csv"])) == 10
+
+    # 3. Explicit override allows the intentional volume change.
+    overridden = rebuild.rebuild(
+        snapshot_date="2026-12-13",
+        allow_volume_change=True,
+        **kwargs,
+    )
+    assert overridden["manifest"]["counts"]["accounts_ranked"] == 1
+
+
+def test_rebuild_interruption_during_pointer_switch_leaves_prior_generation_intact(tmp_path, monkeypatch):
+    session = _FakeSession(_build_sample_zip_bytes(), etag='"etag-v1"')
+    kwargs = _rebuild_kwargs(tmp_path, session)
+    manifest_path = kwargs["manifest_path"]
+    out_dir = tmp_path / "outputs"
+
+    first = rebuild.rebuild(snapshot_date="2026-12-13", **kwargs)
+    first_gen = first["manifest"]["generation"]
+    _, first_paths = manifest.load_published_generation(manifest_path)
+
+    session.zip_bytes = _zip_from_rows([
+        _make_row("NEW GENERATION LTD", "88888881", postcode="SW1A 1AA"),
+        _make_row("MANCHESTER 1 LTD", "88888882", postcode="M1 4BT"),
+        _make_row("MANCHESTER 2 LTD", "88888883", postcode="M1 4BT"),
+    ])
+    session.etag = '"etag-v2"'
+
+    real_replace = os.replace
+
+    def _fail_pointer_replace(src, dst):
+        if os.path.abspath(dst) == os.path.abspath(manifest_path):
+            raise OSError("simulated crash during atomic pointer switch")
+        return real_replace(src, dst)
+
+    monkeypatch.setattr(os, "replace", _fail_pointer_replace)
+
+    with pytest.raises(OSError, match="simulated crash"):
+        rebuild.rebuild(snapshot_date="2026-12-13", **kwargs)
+
+    # Prior pointer AND every artifact in the prior generation remain untouched; uncommitted gen cleaned up.
+    pub, paths = manifest.load_published_generation(manifest_path)
+    assert pub["generation"] == first_gen
+    assert pub["source_etag"] == '"etag-v1"'
+    assert paths == first_paths
+    assert list(pd.read_csv(paths["scored_csv"])["CompanyName"]) == ["DÔME DEVELOPMENTS LTD"]
+    assert os.listdir(out_dir / "generations") == [first_gen]
+
+
+def test_standalone_pipeline_as_of_override_preserves_source_snapshot_date(tmp_path):
+    seg_csv = tmp_path / "segment.csv"
+    seg_meta = tmp_path / "segment_meta.json"
+    out_dir = tmp_path / "outputs"
+    manifest_path = out_dir / "manifest.json"
+
+    row = _make_row("NOVEMBER DEV LTD", "20000001", postcode="SW1A 1AA")
+    pd.DataFrame([dict(zip(get_data.WANTED_COLUMNS, row))]).to_csv(seg_csv, index=False)
+    manifest.save_manifest(
+        manifest.build_manifest(
+            snapshot_date="2026-12-13",
+            source_file="BasicCompanyDataAsOneFile-2026-12-13.zip",
+            source_url="https://example.test/dec.zip",
+            source_sha256="decsha",
+            source_etag='"etag-dec"',
+            source_size_bytes=90,
+            counts={"companies_scanned": 5696486, "bad_rows_skipped": 3, "segment_companies": 1},
+        ),
+        str(seg_meta),
+    )
+
+    pipeline.run(
+        segment_csv=str(seg_csv),
+        output_dir=str(out_dir),
+        as_of="2027-01-01",
+        meta_path=str(seg_meta),
+        manifest_path=str(manifest_path),
+    )
+
+    updated = manifest.load_manifest(str(manifest_path))
+    assert updated["snapshot_date"] == "2026-12-13"
+    assert updated["scored_as_of"] == "2027-01-01"
+    assert updated["source_file"] == "BasicCompanyDataAsOneFile-2026-12-13.zip"
+    assert updated["source_sha256"] is None
+    assert updated["source_etag"] is None
+    assert updated["counts"]["accounts_ranked"] == 1
+
+
+def test_prune_old_generations_preserves_newer_live_manifest(tmp_path):
+    out_dir = tmp_path / "outputs"
+    gen_root = out_dir / "generations"
+    old_gen = gen_root / "2026-11-01-aaaa1111"
+    mine_gen = gen_root / "2026-12-13-bbbb2222"
+    newer_gen = gen_root / "2026-12-13-cccc3333"
+    for d in (old_gen, mine_gen, newer_gen):
+        d.mkdir(parents=True)
+
+    manifest_path = out_dir / "manifest.json"
+    manifest.save_manifest(
+        manifest.build_manifest(
+            snapshot_date="2026-12-13",
+            source_file="f.zip",
+            source_url="https://example.test/f.zip",
+            source_sha256="cccc3333",
+            source_size_bytes=10,
+            counts={},
+            generation="2026-12-13-cccc3333",
+        ),
+        str(manifest_path),
+    )
+
+    rebuild._prune_old_generations(str(out_dir), "2026-12-13-bbbb2222", manifest_path=str(manifest_path))
+
+    assert not old_gen.exists()
+    assert mine_gen.exists()
+    assert newer_gen.exists()
+
+
+def test_rebuild_allows_undated_company_and_mirrors_convenience_artifacts(tmp_path):
+    zip_bytes = _zip_from_rows([
+        _make_row("DATED DEV LTD", "30000001", postcode="W1S 1BJ", inc_date="01/03/2020"),
+        _make_row("UNDATED DEV LTD", "30000002", postcode="SW6 5BP", inc_date=""),
+    ])
+    session = _FakeSession(
+        zip_bytes,
+        etag='"etag-undated"',
+    )
+    out_dir = tmp_path / "outputs"
+    manifest_path = out_dir / "manifest.json"
+
+    res = rebuild.rebuild(
+        raw_dir=str(tmp_path / "data"),
+        segment_csv=str(tmp_path / "data/segment.csv"),
+        segment_meta_path=str(tmp_path / "data/segment_meta.json"),
+        output_dir=str(out_dir),
+        manifest_path=str(manifest_path),
+        session=session,
+    )
+
+    counts = res["manifest"]["counts"]
+    assert counts["segment_companies"] == 2
+    assert counts["scored_companies"] == 1
+    assert counts["undated_skipped"] == 1
+    assert counts["accounts_ranked"] == 1
+    assert (out_dir / "top_25.csv").is_file()
+    assert (out_dir / "segment_age.png").is_file()
+    assert not (out_dir / "scored_segment.csv.gz").exists()
+
+
+def test_validate_only_fails_when_previous_manifest_is_missing(tmp_path, monkeypatch):
+    out_dir = tmp_path / "outputs"
+    manifest_path = out_dir / "manifest.json"
+    monkeypatch.setattr(rebuild.config, "OUTPUT_DIR", str(out_dir))
+    monkeypatch.setattr(rebuild.config, "MANIFEST_PATH", str(manifest_path))
+
+    with pytest.raises(FileNotFoundError, match="Previous manifest not found"):
+        rebuild.main(["--validate-only", "--previous-manifest", str(tmp_path / "missing.json")])

@@ -18,10 +18,56 @@ import streamlit as st
 
 import config
 from get_data import postcode_area
+from manifest import load_published_generation
 from pipeline import HEURISTIC_LINKAGE, rank_accounts
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-SCORED_CSV = os.path.join(HERE, config.OUTPUT_DIR, "scored_segment.csv")
+MANIFEST_JSON = os.path.join(HERE, config.MANIFEST_PATH)
+
+
+def load_published_snapshot(manifest_path=None, here=HERE):
+    """Resolve the single manifest pointer once and return (meta, scored_csv, cache_key)."""
+    output_dir = config.OUTPUT_DIR
+    if not os.path.isabs(output_dir):
+        output_dir = os.path.join(here, output_dir)
+    if manifest_path is None:
+        manifest_path = os.path.join(output_dir, os.path.basename(config.MANIFEST_PATH))
+    data, paths = load_published_generation(manifest_path=manifest_path, output_dir=output_dir)
+    data = data or {}
+    counts = data.get("counts") or {}
+
+    scored_csv = paths["scored_csv"]
+    if not os.path.exists(scored_csv):
+        legacy = os.path.join(output_dir, "scored_segment.csv")
+        if os.path.exists(legacy):
+            scored_csv = legacy
+
+    meta = {
+        "generation": data.get("generation"),
+        "snapshot_date": data.get("snapshot_date"),
+        "scored_as_of": data.get("scored_as_of"),
+        "refreshed_at": data.get("refreshed_at"),
+        "source_file": data.get("source_file"),
+        "companies_scanned": counts.get("companies_scanned"),
+    }
+    cache_key = (
+        meta["generation"],
+        os.stat(scored_csv).st_mtime_ns if os.path.exists(scored_csv) else None,
+    )
+    return meta, scored_csv, cache_key
+
+
+def format_refresh_label(meta):
+    """Format the loaded artifact's snapshot, scoring date (if distinct) and refresh timestamp."""
+    snapshot = meta.get("snapshot_date") or "unknown"
+    scored_as_of = meta.get("scored_as_of")
+    refreshed = meta.get("refreshed_at")
+    label = f"Companies House snapshot **{snapshot}**"
+    if scored_as_of and scored_as_of != snapshot:
+        label += f" (scored as of **{scored_as_of}**)"
+    if refreshed:
+        label += f" · refreshed **{refreshed.replace('T', ' ').replace('Z', ' UTC')}**"
+    return label
 
 COMPONENTS = {
     # weight key          column in scored_segment.csv   label shown to the visitor
@@ -42,9 +88,10 @@ COMPANY_URL = "https://find-and-update.company-information.service.gov.uk/compan
 
 
 @st.cache_data
-def load_accounts(path, csv_mtime_ns):
-    """Cache a CSV version by path and modification time."""
-    accounts = pd.read_csv(path, dtype={"CompanyNumber": str}, float_precision="round_trip")
+def load_accounts(scored_csv, cache_key):
+    """Cache a CSV version by published generation and modification time."""
+    del cache_key
+    accounts = pd.read_csv(scored_csv, dtype={"CompanyNumber": str}, float_precision="round_trip")
     accounts["PostcodeArea"] = accounts["Postcode"].map(postcode_area)
     accounts["SIC"] = accounts["PrimarySIC"].fillna("None supplied")
     accounts["MortgagesOutstanding"] = pd.to_numeric(
@@ -72,18 +119,23 @@ def talking_points(row):
 
 st.set_page_config(page_title="Who should we call first?", page_icon="🎯", layout="wide")
 
-accounts = load_accounts(SCORED_CSV, os.stat(SCORED_CSV).st_mtime_ns)
+meta, scored_csv, cache_key = load_published_snapshot()
+accounts = load_accounts(scored_csv, cache_key)
 
 vendor = config.VENDOR_PROFILE[0].lower() + config.VENDOR_PROFILE[1:]
+scanned = meta.get("companies_scanned")
+scanned_copy = f"{scanned:,} UK companies" if scanned else "the UK company register"
+
 st.title("Who should we call first?")
 st.markdown(
     f"A target-account model over the Companies House register for a hypothetical vendor: "
-    f"*{vendor}*. It narrows 5.7 million UK companies to "
+    f"*{vendor}*. It narrows {scanned_copy} to "
     f"**{len(accounts):,} London-registered prospects** and ranks them by a "
     f"four-part score. **The weights are yours to argue with** — change them below and the "
     f"list re-orders; narrow the segment in the sidebar. "
     f"[How it works](https://github.com/K-eet/Portfolio_Projects/tree/main/Ideal%20Customer%20Profile%20project)"
 )
+st.caption(format_refresh_label(meta))
 
 # ---------------------------------------------------------------------------
 # Weights — on the page rather than in the sidebar, which phones collapse
@@ -241,6 +293,6 @@ with st.expander("What this is not"):
         "- **Registered address is not trading address**, and SIC codes are self-declared.\n"
         "- **Possible company groups are heuristic.** The highest-ranked legal entity under the "
         "default weights represents each match. Reweighting does not change the representative.\n\n"
-        f"Data: Companies House Free Company Data Product, snapshot {config.SNAPSHOT_DATE}. "
+        f"Data: Companies House Free Company Data Product — {format_refresh_label(meta)}. "
         "Contains public sector information licensed under the Open Government Licence v3.0."
     )

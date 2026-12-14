@@ -9,6 +9,7 @@ five-second re-run, while re-filtering means re-reading two gigabytes.
 Usage:  python pipeline.py
 """
 
+import argparse
 import hashlib
 import json
 import os
@@ -17,7 +18,7 @@ from datetime import date, datetime
 import pandas as pd
 
 import config
-from manifest import load_manifest
+from manifest import atomic_output_path, build_manifest, load_manifest, save_manifest
 import scoring
 from get_data import SIC_COLUMNS
 
@@ -164,45 +165,177 @@ def collapse_corporate_groups(scored):
     return collapsed
 
 
-def resolve_snapshot_date(meta_path=config.SEGMENT_META_PATH):
-    """Return the snapshot date recorded by get_data.py, falling back to config."""
-    meta = load_manifest(meta_path)
-    if meta and meta.get("snapshot_date"):
-        return date.fromisoformat(meta["snapshot_date"])
-    return date.fromisoformat(config.SNAPSHOT_DATE)
+def resolve_snapshot_date(
+    meta_path=config.SEGMENT_META_PATH,
+    manifest_path=config.MANIFEST_PATH,
+):
+    """Return the snapshot date from segment_meta.json, outputs/manifest.json, or today."""
+    for candidate in (meta_path, manifest_path):
+        meta = load_manifest(candidate)
+        if meta and meta.get("snapshot_date"):
+            return date.fromisoformat(meta["snapshot_date"])
+    return date.today()
 
 
-def main():
-    if not os.path.exists(config.SEGMENT_CSV):
+def _resolve_as_of(
+    as_of=None,
+    meta_path=config.SEGMENT_META_PATH,
+    manifest_path=config.MANIFEST_PATH,
+):
+    if isinstance(as_of, date):
+        return as_of
+    if isinstance(as_of, str):
+        return date.fromisoformat(as_of)
+    return resolve_snapshot_date(meta_path=meta_path, manifest_path=manifest_path)
+
+
+def _sync_manifest(
+    *,
+    reference_date,
+    scoring_counts,
+    meta_path,
+    manifest_path,
+):
+    """Update outputs/manifest.json after standalone pipeline runs so metadata never drifts.
+
+    Standalone scoring updates the ranked CSVs without regenerating the age chart,
+    so source_sha256 and source_etag are cleared to ensure `rebuild --skip-if-unchanged`
+    still runs a complete publication pass and records the verified remote fingerprint.
+    """
+    segment_meta = load_manifest(meta_path)
+    existing = load_manifest(manifest_path)
+
+    if segment_meta:
+        seg_counts = segment_meta.get("counts") or {}
+        counts = {
+            "companies_scanned": seg_counts.get("companies_scanned"),
+            "bad_rows_skipped": seg_counts.get("bad_rows_skipped"),
+            **scoring_counts,
+        }
+        source_snapshot = segment_meta.get("snapshot_date") or reference_date.isoformat()
+        updated = build_manifest(
+            snapshot_date=source_snapshot,
+            scored_as_of=reference_date.isoformat(),
+            source_file=segment_meta.get("source_file"),
+            source_url=segment_meta.get("source_url"),
+            source_sha256=None,
+            source_etag=None,
+            source_size_bytes=segment_meta.get("source_size_bytes") or 0,
+            counts=counts,
+        )
+        save_manifest(updated, manifest_path)
+        return
+
+    if existing:
+        source_snapshot = existing.get("snapshot_date") or reference_date.isoformat()
+        counts = {**(existing.get("counts") or {}), **scoring_counts}
+        updated = build_manifest(
+            snapshot_date=source_snapshot,
+            scored_as_of=reference_date.isoformat(),
+            source_file=existing.get("source_file"),
+            source_url=existing.get("source_url"),
+            source_sha256=None,
+            source_etag=None,
+            source_size_bytes=existing.get("source_size_bytes") or 0,
+            counts=counts,
+        )
+        save_manifest(updated, manifest_path)
+
+
+def run(
+    segment_csv=None,
+    output_dir=None,
+    as_of=None,
+    top_n=None,
+    meta_path=None,
+    manifest_path=None,
+    publish_manifest=True,
+):
+    """Score `segment_csv`, collapse corporate groups, and atomically publish outputs."""
+    segment_csv = str(segment_csv if segment_csv is not None else config.SEGMENT_CSV)
+    output_dir = str(output_dir if output_dir is not None else config.OUTPUT_DIR)
+    top_n = config.TOP_N if top_n is None else top_n
+    meta_path = str(meta_path if meta_path is not None else config.SEGMENT_META_PATH)
+    manifest_path = str(
+        manifest_path
+        if manifest_path is not None
+        else os.path.join(output_dir, os.path.basename(config.MANIFEST_PATH))
+    )
+    if not os.path.exists(segment_csv):
         raise SystemExit(
-            f"{config.SEGMENT_CSV} not found — run `python get_data.py` first."
+            f"{segment_csv} not found — run `python rebuild.py --latest` or `python get_data.py` first."
         )
 
-    os.makedirs(config.OUTPUT_DIR, exist_ok=True)
-    segment = pd.read_csv(config.SEGMENT_CSV, dtype=str)
+    os.makedirs(output_dir, exist_ok=True)
+    segment = pd.read_csv(segment_csv, dtype=str)
+    if segment.empty:
+        raise ValueError(
+            f"{segment_csv} contains 0 eligible companies — refusing to score an empty segment."
+        )
     print(f"Loaded {len(segment):,} rows in segment")
 
     # Scored as at the snapshot date, not today. Ages and overdue flags must
     # not drift every time the script is re-run against a fixed CSV.
-    as_of = resolve_snapshot_date()
-    scored = score_segment(segment, as_of)
+    reference_date = _resolve_as_of(as_of, meta_path=meta_path, manifest_path=manifest_path)
+    scored = score_segment(segment, reference_date)
 
     accounts = collapse_corporate_groups(scored)
-    legal_entities = accounts["GroupCompanies"].sum()
+    undated_skipped = len(segment) - len(scored)
+    groups_collapsed = len(scored) - len(accounts)
+    legal_entities = int(accounts["GroupCompanies"].sum()) if not accounts.empty else 0
     print(f"Ranked {len(accounts):,} representatives from {legal_entities:,} legal entities "
           f"({legal_entities - len(accounts):,} additional heuristic group members)")
 
-    full_path = os.path.join(config.OUTPUT_DIR, "scored_segment.csv")
-    top_path = os.path.join(config.OUTPUT_DIR, f"top_{config.TOP_N}.csv")
-    accounts.to_csv(full_path, index=False)
-    accounts.head(config.TOP_N).to_csv(top_path, index=False)
+    full_path = os.path.join(output_dir, config.SCORED_OUTPUT_FILENAME)
+    top_path = os.path.join(output_dir, f"top_{top_n}.csv")
+    with atomic_output_path(full_path) as tmp_full:
+        accounts.to_csv(tmp_full, index=False, compression="gzip")
+    with atomic_output_path(top_path) as tmp_top:
+        accounts.head(top_n).to_csv(tmp_top, index=False)
+
+    scoring_counts = {
+        "segment_companies": len(segment),
+        "scored_companies": len(scored),
+        "undated_skipped": undated_skipped,
+        "groups_collapsed": groups_collapsed,
+        "accounts_ranked": len(accounts),
+        "distinct_scores": int(accounts["Score"].nunique()) if not accounts.empty else 0,
+    }
+    if publish_manifest:
+        _sync_manifest(
+            reference_date=reference_date,
+            scoring_counts=scoring_counts,
+            meta_path=meta_path,
+            manifest_path=manifest_path,
+        )
 
     print(f"Ranked accounts -> {full_path}")
-    print(f"Top {config.TOP_N} -> {top_path}")
+    print(f"Top {top_n} -> {top_path}")
+    return {
+        "accounts": accounts,
+        "as_of": reference_date.isoformat(),
+        **scoring_counts,
+        "scored_path": full_path,
+        "top_path": top_path,
+    }
+
+
+def main(argv=()):
+    parser = argparse.ArgumentParser(description="Score the filtered segment and rank accounts.")
+    parser.add_argument(
+        "--as-of",
+        metavar="YYYY-MM-DD",
+        default=None,
+        help="Reference date for company age and overdue checks (defaults to outputs/manifest.json).",
+    )
+    args = parser.parse_args(list(argv))
+    result = run(as_of=args.as_of)
+    accounts = result["accounts"]
     print()
     print(accounts.head(10)[["CompanyName", "AgeYears", "GroupCompanies", "Score"]]
           .to_string(index=False))
 
 
 if __name__ == "__main__":
-    main()
+    import sys
+    main(sys.argv[1:])

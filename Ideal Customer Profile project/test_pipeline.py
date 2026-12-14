@@ -266,10 +266,36 @@ def test_rebuild_preserves_python_rounding_at_a_score_midpoint():
     assert score_segment(pd.DataFrame([company]), AS_OF).iloc[0]["Score"] == 71.3
 
 
-def test_app_labels_the_historical_score_breakdown_as_approximate():
+def test_app_labels_the_historical_score_breakdown_as_approximate(tmp_path, monkeypatch):
+    # A company whose rounded component contributions sum to 95.4 while the
+    # unrounded weighted total rounds to 95.5 (same midpoint effect as the
+    # historical HE4 CREWE 1 GP LIMITED row).
+    row = pd.DataFrame([{
+        "CompanyName": "APPROXIMATE BREAKDOWN LTD",
+        "CompanyNumber": "00000099",
+        "AddressLine1": "10 Hanover Square",
+        "Postcode": "W1S 1BJ",
+        "PostTown": "LONDON",
+        "Incorporated": "2020-03-01",
+        "AgeYears": 6.5,
+        "PrimarySIC": DEVELOPER,
+        "AccountsCategory": "FULL",
+        "MortgageCharges": 3,
+        "MortgagesOutstanding": 3,
+        "IndustryFit": 1.0,
+        "CommercialSubstance": 0.935,
+        "LifecycleFit": 0.946,
+        "FilingHealth": 0.896,
+        "Score": 95.5,
+        "Rank": 1,
+        "GroupCompanies": 1,
+    }])
+    row.to_csv(tmp_path / "scored_segment.csv", index=False)
+    monkeypatch.setattr(config, "OUTPUT_DIR", str(tmp_path))
+
     st.cache_data.clear()
     app = AppTest.from_file(str(Path(__file__).with_name("app.py"))).run()
-    app.selectbox[0].set_value("HE4 CREWE 1 GP LIMITED").run()
+    app.selectbox[0].set_value("APPROXIMATE BREAKDOWN LTD").run()
 
     assert not app.exception
     assert app.dataframe[1].value["Approx. points"].sum() == pytest.approx(95.4)
