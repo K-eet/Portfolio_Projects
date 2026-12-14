@@ -12,12 +12,11 @@ argue with beats an opaque one they will ignore.
 """
 
 import re
-from datetime import date
 
 import config
 
 # SIC fields arrive as "41100 - Development of building projects".
-_SIC_CODE = re.compile(r"^\s*(\d{4,5})")
+_SIC_CODE = re.compile(r"\s*([0-9]{4,5})(?:\s*-\s*\S.*)?\s*")
 
 
 def parse_sic_code(sic_text):
@@ -26,9 +25,7 @@ def parse_sic_code(sic_text):
     Returns None for blanks and for the "None Supplied" placeholder the
     register uses when a company has never declared an activity.
     """
-    if not sic_text:
-        return None
-    match = _SIC_CODE.match(str(sic_text))
+    match = _SIC_CODE.fullmatch(str(sic_text))
     return match.group(1) if match else None
 
 
@@ -55,9 +52,11 @@ def industry_fit(sic_texts, relevance=None, secondary_discount=None):
 
 
 def company_age_years(incorporation_date, as_of):
-    """Age in years as a float. Negative dates are impossible but not rejected
-    here — the loader filters them, and this stays a pure arithmetic helper."""
-    return (as_of - incorporation_date).days / 365.25
+    """Age in years as a float, rejecting dates after the snapshot."""
+    days = (as_of - incorporation_date).days
+    if days < 0:
+        raise ValueError("Incorporation date is after the snapshot")
+    return days / 365.25
 
 
 def lifecycle_fit(age_years,
@@ -101,7 +100,7 @@ def filing_health(accounts_next_due, accounts_category,
     if accounts_next_due is not None and accounts_next_due < as_of:
         score -= config.OVERDUE_ACCOUNTS_PENALTY
 
-    category = (accounts_category or "").strip().upper()
+    category = accounts_category.strip().upper() if isinstance(accounts_category, str) else ""
     if category in config.DORMANT_ACCOUNT_CATEGORIES:
         score -= config.DORMANT_PENALTY
 
@@ -126,7 +125,7 @@ def commercial_substance(accounts_category, mortgages_outstanding,
     size_share = size_share if size_share is not None else config.SUBSTANCE_SIZE_SHARE
     saturation = saturation if saturation is not None else config.CHARGES_SATURATION
 
-    category = (accounts_category or "").strip().upper()
+    category = accounts_category.strip().upper() if isinstance(accounts_category, str) else ""
     size = config.ACCOUNT_SIZE_SCORE.get(category, 0.0)
 
     try:

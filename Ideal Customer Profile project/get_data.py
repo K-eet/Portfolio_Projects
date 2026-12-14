@@ -16,6 +16,7 @@ Usage:  python get_data.py
 """
 
 import os
+import re
 import zipfile
 
 import pandas as pd
@@ -49,6 +50,7 @@ WANTED_COLUMNS = [
 ]
 
 CHUNK_ROWS = 250_000
+POSTCODE_PATTERN = re.compile(r"([A-Z]{1,2})[0-9][A-Z0-9]?\s*[0-9][A-Z]{2}")
 
 
 def download(url, destination):
@@ -75,17 +77,11 @@ def download(url, destination):
 def postcode_area(postcode):
     """The letter prefix of a UK postcode: 'SW1A 1AA' -> 'SW'.
 
-    This is the outward code's alphabetic head, which is what identifies the
-    London postal district group. Returns '' for blanks and malformed values.
+    Checks the postcode's shape, not whether it exists. Returns '' for blanks
+    and malformed values.
     """
-    text = str(postcode or "").strip().upper()
-    letters = ""
-    for character in text:
-        if character.isalpha():
-            letters += character
-        else:
-            break
-    return letters
+    match = POSTCODE_PATTERN.fullmatch(str(postcode).strip().upper())
+    return match[1] if match else ""
 
 
 def is_in_segment(row):

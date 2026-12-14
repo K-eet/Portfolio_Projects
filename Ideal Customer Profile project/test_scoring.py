@@ -38,6 +38,11 @@ def test_parse_sic_code_blank_and_placeholder():
     assert parse_sic_code("None Supplied") is None
 
 
+@pytest.mark.parametrize("malformed", ["411000", "41100garbage"])
+def test_parse_sic_code_does_not_accept_a_numeric_prefix(malformed):
+    assert parse_sic_code(malformed) is None
+
+
 # --- Industry fit ----------------------------------------------------------
 
 def test_industry_fit_primary_code_scores_full():
@@ -63,6 +68,10 @@ def test_industry_fit_unrelated_company_scores_zero():
 
 def test_company_age_years():
     assert company_age_years(date(2016, 9, 1), AS_OF) == pytest.approx(10.0, abs=0.02)
+
+def test_company_age_rejects_incorporation_after_snapshot():
+    with pytest.raises(ValueError, match="after the snapshot"):
+        company_age_years(date(2026, 9, 2), AS_OF)
 
 def test_lifecycle_fit_too_young_scores_zero():
     # A developer with no completed scheme has no budget and no data need.

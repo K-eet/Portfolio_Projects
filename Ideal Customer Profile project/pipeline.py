@@ -23,6 +23,11 @@ HEURISTIC_LINKAGE = "heuristic"
 
 SIC_COLUMNS = ["SICCode.SicText_1", "SICCode.SicText_2",
                "SICCode.SicText_3", "SICCode.SicText_4"]
+SCORED_COLUMNS = [
+    "CompanyName", "CompanyNumber", "AddressLine1", "Postcode", "PostTown", "Incorporated",
+    "AgeYears", "PrimarySIC", "AccountsCategory", "MortgageCharges", "MortgagesOutstanding",
+    "IndustryFit", "CommercialSubstance", "LifecycleFit", "FilingHealth",
+]
 
 
 def parse_uk_date(value):
@@ -49,9 +54,7 @@ def score_segment(segment, as_of):
     rows = []
     for _, company in segment.iterrows():
         incorporated = parse_uk_date(company.get("IncorporationDate"))
-        if incorporated is None:
-            # Cannot age a company without an incorporation date, and the
-            # lifecycle component depends on it. Excluded rather than guessed at.
+        if incorporated is None or incorporated > as_of:
             continue
 
         fit = scoring.industry_fit([company.get(c) for c in SIC_COLUMNS])
@@ -87,11 +90,13 @@ def score_segment(segment, as_of):
             "FilingHealth": health,
         })
 
-    return rank_accounts(pd.DataFrame(rows))
+    return rank_accounts(pd.DataFrame(rows, columns=SCORED_COLUMNS))
 
 
 def rank_accounts(accounts, weights=None):
     """Rank by the displayed score, breaking ties by company number."""
+    if accounts.empty:
+        return accounts.assign(Score=pd.Series(dtype=float), Rank=pd.Series(dtype=int))
     scores = scoring.total_score(
         accounts["IndustryFit"], accounts["LifecycleFit"],
         accounts["CommercialSubstance"], accounts["FilingHealth"],

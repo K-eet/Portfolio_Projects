@@ -16,6 +16,7 @@ from streamlit.testing.v1 import AppTest
 
 import config
 import pipeline
+from get_data import postcode_area
 from pipeline import (parse_uk_date, score_segment,
                       group_key, collapse_corporate_groups, rank_accounts)
 
@@ -92,13 +93,43 @@ def test_overdue_accounts_demote_an_otherwise_perfect_company():
     assert gap == pytest.approx(10.5, abs=0.1)
 
 def test_company_without_incorporation_date_is_excluded():
-    # Age is 40% of the score; a missing date is dropped, not guessed.
+    # A missing date is dropped, not guessed.
     segment = pd.DataFrame([
         _company("Known Ltd", "111", DEVELOPER, "01/03/2020"),
         _company("Undated Ltd", "222", DEVELOPER, ""),
     ])
     ranked = score_segment(segment, AS_OF)
     assert list(ranked["CompanyName"]) == ["Known Ltd"]
+
+def test_company_incorporated_after_snapshot_is_excluded():
+    segment = pd.DataFrame([
+        _company("Existing Ltd", "111", DEVELOPER, "01/09/2026"),
+        _company("Future Ltd", "222", DEVELOPER, "02/09/2026"),
+    ])
+    ranked = score_segment(segment, AS_OF)
+    assert ranked["CompanyName"].tolist() == ["Existing Ltd"]
+    assert ranked.iloc[0]["AgeYears"] == 0
+
+def test_blank_accounts_category_as_read_from_csv_can_be_scored(tmp_path):
+    path = tmp_path / "segment.csv"
+    pd.DataFrame([_company("Unknown Ltd", "111", DEVELOPER, "01/03/2020", category="")]).to_csv(path, index=False)
+    segment = pd.read_csv(path, dtype=str)
+    assert pd.isna(segment.iloc[0]["Accounts.AccountCategory"])
+    row = score_segment(segment, AS_OF).iloc[0]
+    assert row["FilingHealth"] == 1
+    assert row["CommercialSubstance"] == pytest.approx((1 - config.SUBSTANCE_SIZE_SHARE) / 3)
+
+def test_empty_segment_retains_ranked_schema():
+    scored = score_segment(pd.DataFrame(), AS_OF)
+    assert scored.empty
+    assert {"CompanyNumber", "Score", "Rank"}.issubset(scored.columns)
+    accounts = collapse_corporate_groups(scored)
+    assert accounts.empty
+    assert "GroupMemberCompanyNumbers" in accounts.columns
+
+def test_postcode_area_requires_a_complete_postcode():
+    assert postcode_area("SW") == ""
+    assert postcode_area(" sw1a1aa ") == "SW"
 
 def test_component_columns_are_preserved_for_inspection():
     # A score a salesperson cannot decompose is a score they will not trust.
@@ -108,8 +139,7 @@ def test_component_columns_are_preserved_for_inspection():
         assert column in ranked.columns
 
 def test_live_charges_lift_an_otherwise_identical_company():
-    # Outstanding charges on a developer are development finance — evidence of
-    # live sites — so they raise the score rather than reading as distress.
+    # Outstanding charges raise the score as a financing proxy.
     financed = _company("Financed Ltd", "111", DEVELOPER, "01/03/2020")
     financed["Mortgages.NumMortOutstanding"] = "3"
     unfinanced = _company("Unfinanced Ltd", "222", DEVELOPER, "01/03/2020")
