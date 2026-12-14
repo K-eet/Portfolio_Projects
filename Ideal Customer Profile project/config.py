@@ -168,6 +168,7 @@ BULK_URL = f"{COMPANIES_HOUSE_BASE_URL}{BULK_FILENAME_TEMPLATE.format(snapshot_d
 
 RAW_DIR = "data"
 SEGMENT_CSV = "data/segment.csv"
+SEGMENT_META_PATH = "data/segment_meta.json"
 OUTPUT_DIR = "outputs"
 MANIFEST_PATH = f"{OUTPUT_DIR}/manifest.json"
 TOP_N = 25

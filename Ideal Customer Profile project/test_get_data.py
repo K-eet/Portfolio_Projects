@@ -193,3 +193,12 @@ def test_atomic_output_path_cleans_up_temp_file_on_error(tmp_path):
             raise RuntimeError("boom")
     assert not target.exists()
     assert list(tmp_path.iterdir()) == []
+
+
+def test_pipeline_resolve_snapshot_date_uses_segment_meta(tmp_path):
+    from datetime import date
+    import pipeline
+
+    meta_path = tmp_path / "segment_meta.json"
+    manifest.save_manifest({"snapshot_date": "2026-12-13"}, str(meta_path))
+    assert pipeline.resolve_snapshot_date(str(meta_path)) == date(2026, 12, 13)

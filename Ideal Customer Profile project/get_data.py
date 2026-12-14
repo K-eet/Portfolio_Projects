@@ -33,7 +33,7 @@ from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
 
 import config
-from manifest import atomic_output_path
+from manifest import atomic_output_path, build_manifest, save_manifest
 from scoring import parse_sic_code
 
 SIC_COLUMNS = ("SICCode.SicText_1", "SICCode.SicText_2",
@@ -366,8 +366,18 @@ def main(argv=None):
     print(f"Resolved snapshot {snapshot.snapshot_date}: {snapshot.url}")
 
     zip_path = os.path.join(config.RAW_DIR, snapshot.filename)
-    download(snapshot.url, zip_path, session=session)
-    filter_archive(zip_path, config.SEGMENT_CSV)
+    download_info = download(snapshot.url, zip_path, session=session)
+    counts = filter_archive(zip_path, config.SEGMENT_CSV)
+    meta = build_manifest(
+        snapshot_date=snapshot.snapshot_date,
+        source_file=snapshot.filename,
+        source_url=snapshot.url,
+        source_sha256=download_info.sha256,
+        source_etag=download_info.etag,
+        source_size_bytes=download_info.size_bytes,
+        counts=counts,
+    )
+    save_manifest(meta, config.SEGMENT_META_PATH)
 
 
 if __name__ == "__main__":

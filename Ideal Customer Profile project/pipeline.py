@@ -17,6 +17,7 @@ from datetime import date, datetime
 import pandas as pd
 
 import config
+from manifest import load_manifest
 import scoring
 from get_data import SIC_COLUMNS
 
@@ -163,6 +164,14 @@ def collapse_corporate_groups(scored):
     return collapsed
 
 
+def resolve_snapshot_date(meta_path=config.SEGMENT_META_PATH):
+    """Return the snapshot date recorded by get_data.py, falling back to config."""
+    meta = load_manifest(meta_path)
+    if meta and meta.get("snapshot_date"):
+        return date.fromisoformat(meta["snapshot_date"])
+    return date.fromisoformat(config.SNAPSHOT_DATE)
+
+
 def main():
     if not os.path.exists(config.SEGMENT_CSV):
         raise SystemExit(
@@ -175,7 +184,7 @@ def main():
 
     # Scored as at the snapshot date, not today. Ages and overdue flags must
     # not drift every time the script is re-run against a fixed CSV.
-    as_of = date.fromisoformat(config.SNAPSHOT_DATE)
+    as_of = resolve_snapshot_date()
     scored = score_segment(segment, as_of)
 
     accounts = collapse_corporate_groups(scored)
