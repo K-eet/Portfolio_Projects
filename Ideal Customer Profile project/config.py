@@ -157,10 +157,23 @@ WEIGHTS = {
 # ---------------------------------------------------------------------------
 # Companies House Free Company Data Product: a monthly snapshot of every
 # company on the register. No API key is required; older snapshots may expire.
+# The published filename date moves each month (and is not always the first of
+# the month), so get_data.py discovers the latest archive from the official
+# index page instead of guessing a date.
+COMPANIES_HOUSE_BASE_URL = "https://download.companieshouse.gov.uk/"
+COMPANIES_HOUSE_INDEX_URL = f"{COMPANIES_HOUSE_BASE_URL}en_output.html"
+BULK_FILENAME_TEMPLATE = "BasicCompanyDataAsOneFile-{snapshot_date}.zip"
 SNAPSHOT_DATE = "2026-09-01"
-BULK_URL = f"https://download.companieshouse.gov.uk/BasicCompanyDataAsOneFile-{SNAPSHOT_DATE}.zip"
+BULK_URL = f"{COMPANIES_HOUSE_BASE_URL}{BULK_FILENAME_TEMPLATE.format(snapshot_date=SNAPSHOT_DATE)}"
 
 RAW_DIR = "data"
 SEGMENT_CSV = "data/segment.csv"
 OUTPUT_DIR = "outputs"
+MANIFEST_PATH = f"{OUTPUT_DIR}/manifest.json"
 TOP_N = 25
+
+
+def bulk_url_for(snapshot_date):
+    """Build the download URL for a specific YYYY-MM-DD Companies House snapshot."""
+    filename = BULK_FILENAME_TEMPLATE.format(snapshot_date=snapshot_date)
+    return f"{COMPANIES_HOUSE_BASE_URL}{filename}"

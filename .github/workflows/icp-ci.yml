@@ -1,0 +1,36 @@
+name: ICP Project CI
+
+on:
+  pull_request:
+    paths:
+      - "Ideal Customer Profile project/**"
+      - ".github/workflows/icp-ci.yml"
+  push:
+    branches:
+      - main
+    paths:
+      - "Ideal Customer Profile project/**"
+      - ".github/workflows/icp-ci.yml"
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: Ideal Customer Profile project
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: Ideal Customer Profile project/requirements.txt
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Run unit tests
+        run: python -m pytest -q
