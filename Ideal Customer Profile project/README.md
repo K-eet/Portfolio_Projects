@@ -200,6 +200,10 @@ priority order. They would not be acceptable if the score were used to qualify c
 
 ---
 
+## License
+
+The project code is licensed under the [MIT License](LICENSE).
+
 **Data:** [Companies House Free Company Data Product](https://download.companieshouse.gov.uk/en_output.html),
 snapshot `2026-09-01`. It is public and needs no API key. Contains public sector information
 licensed under the Open Government Licence v3.0.
